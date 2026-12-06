@@ -187,6 +187,48 @@ pub fn deform_brep_by_surface(
     deform_brep(k, brep, &map, deform_options)
 }
 
+/// Deform `brep` by lifting it along `direction` onto face `face` of `surface_brep`
+/// ([`crate::deform::LiftOntoSurfaceMap`]): the plane through `origin` square to `direction`
+/// goes onto the face's surface, used over the face's trimmed parameter box, and every point
+/// keeps its height over that plane, measured along `direction`.
+///
+/// # Errors
+///
+/// Returns [`SolidError`] if the face is missing or has no surface or domain, for the map's
+/// refusals ([`crate::deform::LiftOntoSurfaceMap::new`]: an origin or direction that is not
+/// finite, a zero direction), or [`deform_brep`]'s.
+pub fn deform_brep_onto_surface(
+    k: &mut Kernel,
+    brep: &Brep,
+    surface_brep: &mut Brep,
+    face: FaceId,
+    origin: Point3,
+    direction: Vec3,
+    deform_options: &DeformOptions,
+) -> Result<Brep> {
+    if !deform_options.tolerance.is_finite() || deform_options.tolerance <= 0.0 {
+        return Err(SolidError::invalid_input(
+            OP,
+            "deformation tolerance must be positive and finite",
+        ));
+    }
+    let domain = face_uv_domain(k, surface_brep, face)?;
+    let surface = surface_brep
+        .face(face)?
+        .surface
+        .as_ref()
+        .ok_or_else(|| SolidError::invalid_input(OP, "lift face surface"))?
+        .copy(k)?;
+    let map = crate::deform::surface_map::LiftOntoSurfaceMap::new(
+        &surface,
+        domain,
+        origin,
+        direction,
+        deform_options.tolerance,
+    )?;
+    deform_brep(k, brep, &map, deform_options)
+}
+
 fn face_forward(b: &Brep, f: FaceId) -> Result<bool> {
     let face = b.face(f)?;
     if let Some(fu) = face.faceuse {
@@ -1757,5 +1799,111 @@ mod tests {
         assert!((hit - Point3::new(0.5, 0.5, 1.0)).length() < 1e-9);
         // Ray through (2, 0.5, 1) along +Z misses [0, 1]^2 and must be rejected.
         assert!(map.map_point(&k, Point3::new(2.0, 0.5, 1.0)).is_err());
+    }
+
+    /// Lifted along Z onto the plane z = 5 from the plane z = 0, space moves up by 5: the
+    /// point, box and first-order enclosures are tight (J = I, no slack), and a unit cube
+    /// deformed within 1e-4 ends up from z = 5 to 6 with its volume.
+    #[test]
+    fn lift_onto_a_square_plane_is_a_tight_translation() {
+        use crate::deform::surface_map::LiftOntoSurfaceMap;
+        let mut k = Kernel::new(&KernelOptions::default());
+        let dom = Extent2d::from_bounds(-100.0, -100.0, 100.0, 100.0);
+        let base = Surface::new(SurfaceKind::Plane(Plane::new(
+            Point3::new(0.0, 0.0, 5.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            crate::math::Vec2::new(1.0, 1.0),
+            &dom,
+        )));
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let map =
+            LiftOntoSurfaceMap::new(&base, dom, origin, Vec3::new(0.0, 0.0, 2.0), 1e-6).unwrap();
+        let q = map.map_point(&k, Point3::new(0.3, 0.4, 0.7)).unwrap();
+        assert!((q - Point3::new(0.3, 0.4, 5.7)).length() < 1e-12, "{q:?}");
+
+        let b = map
+            .enclose_box(&k, [(0.3, 0.3), (0.4, 0.4), (0.7, 0.7)])
+            .unwrap()
+            .unwrap();
+        for ((lo, hi), want) in b.iter().zip([q.x, q.y, q.z]) {
+            assert!(
+                *lo <= want && *hi >= want && hi - lo < 1e-9,
+                "point box {b:?}, want {q:?}"
+            );
+        }
+
+        let (jac, slack) = map
+            .enclose_jet(&k, [(0.0, 1.0), (0.0, 1.0), (0.0, 1.0)])
+            .unwrap()
+            .unwrap();
+        for (r, row) in jac.iter().enumerate() {
+            for (c, &(lo, hi)) in row.iter().enumerate() {
+                let want = if r == c { 1.0 } else { 0.0 };
+                assert!(
+                    lo <= want + 1e-9 && hi >= want - 1e-9 && hi - lo < 1e-9,
+                    "J[{r}][{c}] = ({lo}, {hi}): {jac:?}"
+                );
+            }
+        }
+        for &(lo, hi) in &slack {
+            assert!(lo.abs() < 1e-12 && hi.abs() < 1e-12, "slack {slack:?}");
+        }
+
+        let cube = create_box(&mut k, Point3::new(0.0, 0.0, 0.0), 1.0, 1.0, 1.0).unwrap();
+        let options = DeformOptions {
+            tolerance: 1e-4,
+            faces: None,
+        };
+        let mut moved = deform_brep(&mut k, &cube, &map, &options).unwrap();
+        let vol = brep_volume_default(&k, &mut moved, 1e-9).unwrap();
+        assert!((vol - 1.0).abs() < 1e-6, "volume {vol}");
+    }
+
+    /// Lifted along Z onto a dome (a B-spline, so the projection is the certified Newton one),
+    /// a box deforms within 1e-4 and keeps its volume: points move along Z only.
+    #[test]
+    fn lift_onto_a_dome_keeps_the_volume() {
+        use crate::deform::surface_map::LiftOntoSurfaceMap;
+        let mut k = Kernel::new(&KernelOptions::default());
+        let dome = dome_surface(10.0, 10.0, 3.0);
+        let dom = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0);
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let map =
+            LiftOntoSurfaceMap::new(&dome, dom, origin, Vec3::new(0.0, 0.0, 1.0), 1e-6).unwrap();
+        let p = Point3::new(4.5, 5.5, 0.5);
+        let q = map.map_point(&k, p).unwrap();
+        let b = map
+            .enclose_box(&k, [(p.x, p.x), (p.y, p.y), (p.z, p.z)])
+            .unwrap()
+            .unwrap();
+        for ((lo, hi), want) in b.iter().zip([q.x, q.y, q.z]) {
+            assert!(
+                *lo <= want + 1e-9 && *hi >= want - 1e-9 && hi - lo < 1e-7,
+                "point box {b:?}, want {q:?}"
+            );
+        }
+        // Over a small box the first-order enclosure exists, its z row is (∂D/∂x, ∂D/∂y, 1)
+        // with the dome's slopes, the others the identity's, and the slack is zero.
+        let cell = [(4.5, 4.6), (5.5, 5.6), (0.0, 0.5)];
+        let jet = map.enclose_jet(&k, cell).unwrap();
+        assert!(jet.is_some(), "no jet enclosure over {cell:?}; point box {b:?}");
+        let (jac, slack) = jet.unwrap();
+        for (r, row) in jac.iter().enumerate() {
+            for (c, &(lo, hi)) in row.iter().enumerate() {
+                assert!(hi - lo < 0.05, "J[{r}][{c}] = ({lo}, {hi}): {jac:?}, slack {slack:?}");
+            }
+        }
+        for &(lo, hi) in &slack {
+            assert!(lo.abs() < 1e-12 && hi.abs() < 1e-12, "slack {slack:?}, J {jac:?}");
+        }
+        let bx = create_box(&mut k, Point3::new(4.0, 4.0, 0.0), 2.0, 2.0, 1.0).unwrap();
+        let options = DeformOptions {
+            tolerance: 1e-4,
+            faces: None,
+        };
+        let mut lifted = deform_brep(&mut k, &bx, &map, &options).unwrap();
+        let vol = brep_volume_default(&k, &mut lifted, 1e-9).unwrap();
+        assert!((vol - 4.0).abs() < 1e-3, "volume {vol}");
     }
 }

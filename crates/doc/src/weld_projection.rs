@@ -27,13 +27,16 @@
 //! along +X), then placed. A dished top is the arc through its rims and its middle
 //! ([`curve::arc_through`]), cut where each zone ends ([`curve::closest_to_ray`]). On curved
 //! sheets each zone's flat profile runs along the normal through the stack and cuts the outer
-//! face's footprint thickened by the marks' thickness, so the marks follow the face.
+//! face's footprint thickened by the marks' thickness, so the marks follow the face. An oval's
+//! or a ring's dimple there is the flat weld's dished zones lifted onto the face along that same
+//! line ([`solidcraft_kernel::lift_onto_face`]): each point of the dish stands as high over the
+//! face, measured along the line through the stack, as over the flat face, so the dish follows
+//! the face along the oval and round the ring.
 //!
 //! # Not covered
 //!
-//! The dimple of an oval or a ring on curved sheets ([`ProjectionRefusal::DimpleNotBuilt`]): its
-//! dish would have to follow the face along the oval or round the ring, where a round
-//! projection's dish is the spot's, placed where its line crosses the face.
+//! The dimple of an oval or a ring on curved sheets where the face under it is more than one face
+//! ([`ProjectionRefusal::DimpleNotBuilt`]).
 //!
 //! The drawn weld is the projection's own size. shortcut: the real weld can be larger or smaller
 //! than the projection, set by the process; ISO 16432 §8.2.1 gives the weld diameter, and its rule
@@ -45,12 +48,12 @@ use solidcore_record::Vec3;
 use solidcore_record::brep::Curve as RecordCurve;
 use solidcraft_kernel::curves as curve;
 use solidcraft_kernel::profiles::{self, ProfileCurve as Curve};
-use solidcraft_kernel::{Body, BoolOp, KernelError, affine, box_solid, transform_matrix};
+use solidcraft_kernel::{Body, BoolOp, KernelError, affine, box_solid, lift_onto_face, transform_matrix};
 
 use crate::weld_seam::{SeamPiece, SeamRefusal, seam_site};
 use crate::weld_spot::{
     MARKS, MarkFaces, MarkTop, SpotLook, SpotMarks, SpotPiece, SpotRefusal, SpotSheet, SpotSide, SpotSite, SpotStyle, SpotWeld, SpotZone, along,
-    check_sheets, face_sheet, fold_fit, mark_slab, positive, reach, spot_site, spot_site_curved, spot_weld, spot_weld_on,
+    check_sheets, face_sheet, fold_fit, footprint, mark_slab, positive, reach, spot_site, spot_site_curved, spot_weld, spot_weld_on,
 };
 
 /// Why a projection weld is refused.
@@ -69,8 +72,11 @@ pub enum ProjectionRefusal {
     /// Projection `projection` lies on other sheets or faces than the first.
     #[error("projection {projection} lies on other sheets or faces than the first")]
     OnOtherSheets { projection: usize },
-    /// Projection `projection`, an oval or a ring on curved sheets, has a dimple: not built yet.
-    #[error("projection {projection}: the dimple of an oval or a ring on curved sheets is not built yet; build the weld without the dimple")]
+    /// Projection `projection`, an oval or a ring on curved sheets, has a dimple on a face that is
+    /// more than one face under it: not built yet.
+    #[error(
+        "projection {projection}: the dimple of an oval or a ring across more than one face of a curved sheet is not built yet; build the weld without the dimple"
+    )]
     DimpleNotBuilt { projection: usize },
     /// The kernel refused a profile's body, in its words.
     #[error(transparent)]
@@ -509,7 +515,9 @@ pub fn projection_site(sheets: &[&Body], picked: usize, face: usize, projections
 /// look F, the marks' edge zone held to the site's room). An oval's or a ring's marks are built as
 /// [`spot_weld_on`] builds a spot's: each zone the flat zone's profile run along the line through
 /// the stack, cut from the outer face's footprint thickened by the marks' thickness, so they
-/// follow the face; the edge zone held to the site's room. Where every projection's stack is flat
+/// follow the face; the edge zone held to the site's room. Their dimple is the flat weld's dished
+/// zones lifted onto the face along that line ([`solidcraft_kernel::lift_onto_face`]): the dish
+/// as high over the face, along the line, as over a flat one. Where every projection's stack is flat
 /// and square (a weld with an oval or a ring), the bodies are [`projection_weld`]'s, at
 /// [`projection_site`]'s site. The sheets are read, never changed.
 ///
@@ -517,7 +525,8 @@ pub fn projection_site(sheets: &[&Body], picked: usize, face: usize, projections
 /// [`ProjectionRefusal::Invalid`] for no projections or a dimple on no outer face;
 /// [`ProjectionRefusal::AtProjection`] with the spot's refusal;
 /// [`ProjectionRefusal::OnOtherSheets`]; [`ProjectionRefusal::DimpleNotBuilt`] for an oval or a
-/// ring with a dimple on curved sheets; those of [`projection_site`] and [`projection_weld`] for a
+/// ring with a dimple on curved sheets where the face under it is more than one face; those of
+/// [`projection_site`] and [`projection_weld`] for a
 /// weld with a ring or an elongated projection on flat sheets. The errors of the kernel calls
 /// otherwise.
 pub fn projection_weld_on(
@@ -571,11 +580,9 @@ pub fn projection_weld_on(
             }
         }
         let ProjectionShape::Round { d1 } = p.shape else {
-            if dimple.is_some() {
-                return Err(ProjectionRefusal::DimpleNotBuilt { projection: i });
-            }
-            out.push(curved(sheets, &site, *p, size, tol).map_err(|e| match e {
+            out.push(curved(sheets, &site, *p, size, dimple, tol).map_err(|e| match e {
                 ProjectionRefusal::AtProjection { why, .. } => at(why),
+                ProjectionRefusal::DimpleNotBuilt { .. } => ProjectionRefusal::DimpleNotBuilt { projection: i },
                 e => e,
             })?);
             continue;
@@ -590,20 +597,27 @@ pub fn projection_weld_on(
     Ok(out)
 }
 
-/// The look A marks of oval or ring projection `p` of overall size `size` at `site` on curved
-/// sheets ([`projection_weld_on`]): on each outer face, each zone is the flat zone's profile run
-/// along the line through the stack, cut from the face's footprint thickened by the marks'
-/// thickness ([`mark_slab`]); an edge zone held to the band by the room is not drawn. The spot's
-/// refusals come as [`ProjectionRefusal::AtProjection`] of projection 0.
-fn curved(sheets: &[&Body], site: &SpotSite, p: Projection, size: f64, tol: f64) -> Result<Vec<SpotPiece>> {
+/// The marks of oval or ring projection `p` of overall size `size` at `site` on curved sheets
+/// ([`projection_weld_on`]), with the dimple on `dimple`'s face, if any. Look A: on each outer
+/// face, each zone is the flat zone's profile run along the line through the stack, cut from the
+/// face's footprint thickened by the marks' thickness ([`mark_slab`]). The dimple: each zone is
+/// the flat weld's dished zone, on a plane through where the line crosses the face, lifted onto
+/// the face's footprint along the line ([`solidcraft_kernel::lift_onto_face`], fitted within the
+/// zone tolerance). An edge zone held to the band by the room is not drawn. The spot's refusals
+/// come as [`ProjectionRefusal::AtProjection`] of projection 0, a dimple across more than one
+/// face as [`ProjectionRefusal::DimpleNotBuilt`] of projection 0.
+fn curved(sheets: &[&Body], site: &SpotSite, p: Projection, size: f64, dimple: Option<SpotSide>, tol: f64) -> Result<Vec<SpotPiece>> {
     let at = |why| ProjectionRefusal::AtProjection { projection: 0, why };
     let (Some(lower), Some(upper)) = (site.sheets.first(), site.sheets.last()) else {
         return bad("fewer than two sheets");
     };
     let t_l = lower.thickness;
     let t_u: f64 = site.sheets.iter().skip(1).map(|s| s.thickness).sum();
-    let Some((mut laid, extent)) = laid(p.shape, site.at, t_u, t_l, None, tol)? else {
+    let Some((mut laid, extent)) = laid(p.shape, site.at, t_u, t_l, dimple, tol)? else {
         return bad("an oval or a ring projection without its sizes");
+    };
+    let MarkTop::Flat { thickness } = MARKS.top else {
+        return bad("projection marks that are not flat");
     };
     // the edge zone held to the room past the centre line's end or circle, as a spot's is
     laid.edge = MARKS.edge.min(2.0 * (site.room - extent) / laid.d).max(MARKS.band);
@@ -619,12 +633,35 @@ fn curved(sheets: &[&Body], site: &SpotSite, p: Projection, size: f64, tol: f64)
     let r = laid.radii();
     let mut pieces = Vec::new();
     for (side, level, sense, top) in laid.faces()? {
-        let Top::Flat(h) = top else {
-            return bad("curved projection marks that are not flat");
-        };
         let (sheet, face, b) = if side == SpotSide::Upper { (upper.sheet, upper.far, b_up) } else { (lower.sheet, lower.near, b_low) };
         let (on, out) = (along(site.at, site.normal, level), site.normal.map(|v| sense * v));
         let face_sheet = face_sheet(b, face, tol).map_err(at)?;
+        let Top::Flat(h) = top else {
+            // the dimple: the flat weld's dished zones on the plane through `on` square to the
+            // line, lifted along it onto the face's footprint (reaching as far as the flat marks'
+            // slab does)
+            let Some(patch) = footprint(&face_sheet, on, out, extent + r[3] + thickness * laid.d, reach).map_err(at)? else {
+                return bad("a projection footprint that came out empty");
+            };
+            if patch.face_count() != 1 {
+                return Err(ProjectionRefusal::DimpleNotBuilt { projection: 0 });
+            }
+            let dish = |plane: Plane, a: f64, b: f64| laid.profile(plane, a, b, level, sense, top);
+            for (k, zone) in ZONES.into_iter().enumerate() {
+                if r[k + 1] <= r[k] {
+                    continue;
+                }
+                let bodies = match p.shape {
+                    ProjectionShape::Elongated { .. } => laid.oval_zone(extent, k, [-(t_l + laid.d), t_u + laid.d], &dish)?,
+                    _ => vec![solidcraft_kernel::union_all(&laid.ring_zone(extent, k, &dish)?.iter().collect::<Vec<_>>())?],
+                };
+                for body in bodies {
+                    let body = lift_onto_face(&transform_matrix(&body, frame)?, &patch, 0, on, site.normal, tol)?;
+                    pieces.push(SpotPiece { body, zone, side });
+                }
+            }
+            continue;
+        };
         let slab = match mark_slab(&face_sheet, on, out, extent + r[3] + h, h, reach).map_err(at)? {
             Ok(slab) => slab,
             Err(e) => return Err(at(fold_fit(e, &face_sheet, on, out, size, extent + r[3], h, reach, sheet, face).map_err(at)?)),

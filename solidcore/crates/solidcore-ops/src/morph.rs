@@ -7,10 +7,11 @@
 //! [`solidcore_record::brep::Brep`]; all geometric computation lives in `solidcore`.
 
 use solidcore::deform::{
-    deform_brep_by_surface, is_valid_direction as core_is_valid_direction, DeformOptions,
-    MapMode as CoreMapMode, ProjectionMode as CoreProjectionMode, SurfaceToSurfaceOptions,
+    deform_brep_by_surface, deform_brep_onto_surface,
+    is_valid_direction as core_is_valid_direction, DeformOptions, MapMode as CoreMapMode,
+    ProjectionMode as CoreProjectionMode, SurfaceToSurfaceOptions,
 };
-use solidcore::geom::vector3d::Vec3;
+use solidcore::geom::vector3d::{Point3, Vec3};
 use solidcore::topology::FaceId;
 use solidcore_convert::brep::{to_kernel, to_record, Unsupported};
 use solidcore_record::brep::Brep as Record;
@@ -203,6 +204,106 @@ pub fn morph_by_surface(
         };
 
         let mut finished = match finish(k, deformed, expect)? {
+            Ok(b) => b,
+            Err(e) => {
+                refusal = Some(e);
+                return Ok(None);
+            }
+        };
+
+        match to_record(k, &mut finished) {
+            Ok((rec, _)) => Ok(Some(rec)),
+            Err(Unsupported::Kernel(e)) => Err(e),
+            Err(e) => {
+                refusal = Some(refused(e));
+                Ok(None)
+            }
+        }
+    })?;
+
+    if let Some(e) = refusal {
+        return Err(e);
+    }
+    out.ok_or(Error::Argument)
+}
+
+/// `target` (a solid or sheet B-rep record) lifted along `direction` onto face `face` of
+/// `surface` (a record): the plane through `origin` square to `direction` goes onto the face's
+/// surface, and every point keeps its height over that plane, measured along `direction`
+/// ([`solidcore::deform::deform_brep_onto_surface`]). A body standing on that plane ends up
+/// standing on the face, each point on the line through it along `direction`. Surfaces and
+/// curves are refitted within `tolerance` (mm); the volume is kept.
+///
+/// # Errors
+///
+/// Returns [`Error::Argument`] for an origin that is not finite, a zero or non-finite
+/// direction, a tolerance that is not finite and positive, or a face index out of range;
+/// [`Error::Record`] if a record cannot be converted; [`Error::NotSolidBecause`] if a solid
+/// input produces an invalid or non-outward result; the kernel's failure status otherwise (a
+/// point that does not project onto the face along `direction`, a fit it cannot certify).
+pub fn lift_onto_face(
+    target: &Record,
+    surface: &Record,
+    face: usize,
+    origin: [f64; 3],
+    direction: [f64; 3],
+    tolerance: f64,
+) -> Result<Record> {
+    let usable = origin.iter().all(|v| v.is_finite())
+        && is_valid_direction(direction)
+        && tolerance.is_finite()
+        && tolerance > 0.0;
+    if !usable {
+        return Err(Error::Argument);
+    }
+    let mut refusal: Option<Error> = None;
+    let out = run("morph::lift_onto_face", |k| {
+        let mut target_brep = match to_kernel(k, target, true) {
+            Ok((brep, _)) => brep,
+            Err(Unsupported::Kernel(e)) => return Err(e),
+            Err(e) => {
+                refusal = Some(refused(e));
+                return Ok(None);
+            }
+        };
+        let (mut surface_brep, surface_order) = match to_kernel(k, surface, true) {
+            Ok(pair) => pair,
+            Err(Unsupported::Kernel(e)) => return Err(e),
+            Err(e) => {
+                refusal = Some(refused(e));
+                return Ok(None);
+            }
+        };
+        let surface_face = match order::face(&surface_order, face) {
+            Ok(f) => f,
+            Err(e) => {
+                refusal = Some(e);
+                return Ok(None);
+            }
+        };
+
+        let expect = Expect::of(k, &mut target_brep)?;
+        let options = DeformOptions {
+            tolerance,
+            faces: None,
+        };
+        let lifted = match deform_brep_onto_surface(
+            k,
+            &target_brep,
+            &mut surface_brep,
+            surface_face,
+            Point3::new(origin[0], origin[1], origin[2]),
+            Vec3::new(direction[0], direction[1], direction[2]),
+            &options,
+        ) {
+            Ok(b) => b,
+            Err(e) => {
+                refusal = Some(status(e));
+                return Ok(None);
+            }
+        };
+
+        let mut finished = match finish(k, lifted, expect)? {
             Ok(b) => b,
             Err(e) => {
                 refusal = Some(e);

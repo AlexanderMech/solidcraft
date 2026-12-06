@@ -1093,7 +1093,7 @@ fn column(at: [f64; 3], u: [f64; 3], r: f64, reach: f64) -> Result<Body> {
 
 /// The part of the face sheet `sheet` within `r` of the line through `at` along `u`; `None`
 /// where there is none.
-fn footprint(sheet: &Body, at: [f64; 3], u: [f64; 3], r: f64, reach: f64) -> Result<Option<Body>> {
+pub(crate) fn footprint(sheet: &Body, at: [f64; 3], u: [f64; 3], r: f64, reach: f64) -> Result<Option<Body>> {
     Ok(boolean(sheet, &column(at, u, r, reach)?, BoolOp::Intersect)?)
 }
 

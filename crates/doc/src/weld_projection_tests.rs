@@ -6,7 +6,9 @@
 //! the sizes the weld refuses; the weld from the picks: as the site's weld on flat sheets, round
 //! projections on lapped cylinder shells as spots at their own sites (following the shells turned,
 //! moved and read back), and rings and ovals there following the faces, as much as the flat weld's
-//! (also following the shells turned, moved and read back), with a dimple refused as not built yet.
+//! (also following the shells turned, moved and read back), their dimple there the flat dish lifted
+//! onto the face along the line through the stack, on cylinder and spherical shells, as high along
+//! that line as the flat dish.
 
 use std::f64::consts::PI;
 
@@ -404,7 +406,7 @@ fn outer_face(outer: &Body) -> usize {
 /// A ring (4 across, 2 inside) and an oval (4 wide, 10 long, along the shells' axis) picked on the
 /// outside of the lapped cylinder shells, among a round projection: each zone of their look A marks
 /// follows both outer faces, as much as the flat weld's at the same site (to 1 %: the faces curve
-/// 1 in 50), every mark outside its sheet. With a dimple they are refused as not built yet.
+/// 1 in 50), every mark outside its sheet.
 #[test]
 fn rings_and_ovals_on_curved_sheets_follow_the_faces() {
     let (inner, outer) = (shell(50.0, 51.5), shell(51.5, 52.5));
@@ -437,12 +439,126 @@ fn rings_and_ovals_on_curved_sheets_follow_the_faces() {
             }
         }
     }
-    let got = projection_weld_on(both, 1, face, &picked, Some(SpotSide::Lower));
-    assert!(matches!(got, Err(ProjectionRefusal::DimpleNotBuilt { projection: 0 })), "{:?}", got.err());
+}
+
+/// A spherical-shell sector about Z between radii `ri` and `ro`, latitudes -0.5 to 0.5 and
+/// longitudes 0 to 1 (radians): the shells' middle direction along longitude 0.5, as [`shell`]'s.
+fn ball_shell(ri: f64, ro: f64) -> Body {
+    use solidcraft_kernel::profiles::ProfileCurve;
+    let arc = |r: f64| ProfileCurve::Arc { center: [0.0; 3], axis: [0.0, -1.0, 0.0], reference: [1.0, 0.0, 0.0], radius: r, start: -0.5, end: 0.5 };
+    let at = |r: f64, lat: f64| [r * lat.cos(), 0.0, r * lat.sin()];
+    let l = |a: [f64; 3], b: [f64; 3]| ProfileCurve::Line { start: a, end: b };
+    let p = [arc(ro), l(at(ro, 0.5), at(ri, 0.5)), arc(ri), l(at(ri, -0.5), at(ro, -0.5))];
+    solidcraft_kernel::profiles::revolve_curves(&p, [0.0; 3], [0.0, 0.0, 1.0], 1.0, true, None).unwrap()
+}
+
+/// The point at radius `r`, longitude 0.5 and latitude `lat` on the spherical shells.
+fn on_ball(r: f64, lat: f64) -> [f64; 3] {
+    [r * lat.cos() * HALF[0], r * lat.cos() * HALF[1], r * lat.sin()]
+}
+
+/// The weld of rings and ovals `picked` (overall sizes `sizes`) on the lapped shells `inner` and
+/// `outer`, picked on the outer one's outside, with the dimple on `dimple`'s face, against the
+/// flat weld with that dimple at each projection's site, zone by zone. A dished mark holds as much
+/// as the flat dish: the lift moves points along the line only, which keeps volume (to 5e-3: its
+/// two curved faces are each fitted within a quarter of the zone tolerance, 1e-5 mm). The look A
+/// marks on the other face to 1 %, as [`rings_and_ovals_on_curved_sheets_follow_the_faces`]
+/// holds them. Every mark passes the check and lies outside both sheets.
+fn dished_as_flat(inner: &Body, outer: &Body, picked: &[Projection], sizes: &[f64], dimple: SpotSide) {
+    let both: &[&Body] = &[inner, outer];
+    let face = outer_face(outer);
+    let got = projection_weld_on(both, 1, face, picked, Some(dimple)).unwrap();
+    assert_eq!(got.len(), picked.len());
+    for (g, (p, &size)) in got.iter().zip(picked.iter().zip(sizes)) {
+        let s = spot_site_curved(both, 1, face, p.at, size).unwrap();
+        let flat = ProjectionWeld {
+            projections: vec![Projection { at: s.at, ..*p }],
+            normal: s.normal,
+            thicknesses: s.sheets.iter().map(|x| x.thickness).collect(),
+            dimple: Some(dimple),
+        };
+        let want = projection_weld(&flat).unwrap().remove(0);
+        assert_eq!(g.len(), want.len(), "{dimple:?} {p:?}");
+        for (a, b) in g.iter().zip(&want) {
+            assert_eq!((a.zone, a.side), (b.zone, b.side));
+            let (va, vb) = (volume(&a.body), volume(&b.body));
+            let within = if a.side == dimple { 5e-3 } else { 1e-2 };
+            assert!((va - vb).abs() <= within * vb, "{dimple:?} {:?} {:?}: {va} != {vb}", a.zone, a.side);
+            check(&a.body, "a curved ring's or oval's mark with a dimple");
+            for sheet in both {
+                assert!(solidcraft_kernel::boolean(&a.body, sheet, solidcraft_kernel::BoolOp::Intersect).unwrap().is_none(), "a mark inside a sheet");
+            }
+        }
+    }
+}
+
+/// T305: a ring (4 across, 2 inside) and an oval (4 wide, 10 long, along the shells' axis) on the
+/// lapped cylinder shells get their dimple on either outer face, the picked convex one or the
+/// inner concave one: each dished zone is the flat weld's dish lifted onto the face.
+#[test]
+fn rings_and_ovals_on_curved_sheets_get_their_dimple() {
+    let (inner, outer) = (shell(50.0, 51.5), shell(51.5, 52.5));
+    let picked = [
+        Projection { at: on_shell(52.5, -6.0), shape: ProjectionShape::Ring { d1: 4.0, di: 2.0 } },
+        Projection { at: on_shell(52.5, 6.0), shape: ProjectionShape::Elongated { b1: 4.0, l1: 10.0, along: [0.0, 0.0, 1.0] } },
+    ];
+    for dimple in [SpotSide::Lower, SpotSide::Upper] {
+        dished_as_flat(&inner, &outer, &picked, &[4.0, 10.0], dimple);
+    }
+}
+
+/// T305: the same ring and oval (the oval along the meridian) on lapped spherical shells (R 50 to
+/// 51.5 inside, 51.5 to 52.5 outside), faces curved both ways, get their dimple on either face.
+#[test]
+fn rings_and_ovals_on_spherical_sheets_get_their_dimple() {
+    let (inner, outer) = (ball_shell(50.0, 51.5), ball_shell(51.5, 52.5));
+    let picked = [
+        Projection { at: on_ball(52.5, -0.12), shape: ProjectionShape::Ring { d1: 4.0, di: 2.0 } },
+        Projection { at: on_ball(52.5, 0.12), shape: ProjectionShape::Elongated { b1: 4.0, l1: 10.0, along: [0.0, 0.0, 1.0] } },
+    ];
+    for dimple in [SpotSide::Lower, SpotSide::Upper] {
+        dished_as_flat(&inner, &outer, &picked, &[4.0, 10.0], dimple);
+    }
+}
+
+/// T305: the dish's height is measured along the projection's line through the stack (decided 7
+/// Dec, as the look A marks on curved sheets are cut). On the cylinder shells, with the dimple on
+/// the picked face: on the line through the stack at a distance across the centre line (a ring 1
+/// wide: along the shells' axis from its centre circle; an oval 4 wide: round the shells, where
+/// the face curves), on the centre line and in the band, the dished mark's top stands over the
+/// face, along that line, as high as the flat dish at that distance ([`Dish`]), to 1e-4 mm.
+#[test]
+fn a_curved_dish_stands_as_high_along_the_line_as_the_flat_dish() {
+    let (inner, outer) = (shell(50.0, 51.5), shell(51.5, 52.5));
+    let both: &[&Body] = &[&inner, &outer];
+    let face = outer_face(&outer);
+    let ring = Projection { at: on_shell(52.5, -6.0), shape: ProjectionShape::Ring { d1: 4.0, di: 2.0 } };
+    let oval = Projection { at: on_shell(52.5, 6.0), shape: ProjectionShape::Elongated { b1: 4.0, l1: 10.0, along: [0.0, 0.0, 1.0] } };
+    let round = [-HALF[1], HALF[0], 0.0];
+    // (projection, overall size, width, the direction across, the centre line's distance along it)
+    for (p, size, d, across, from) in [(ring, 4.0, 1.0, [0.0, 0.0, 1.0], 1.5), (oval, 10.0, 4.0, round, 0.0)] {
+        let s = spot_site_curved(both, 1, face, p.at, size).unwrap();
+        let marks = projection_weld_on(both, 1, face, &[p], Some(SpotSide::Lower)).unwrap().remove(0);
+        let dish = Dish::of(d);
+        // on the centre line, and in the band (0.8 of the half width out)
+        for x in [0.0, 0.4 * d] {
+            let q = along(s.at, across, from + x);
+            let o: [f64; 3] = std::array::from_fn(|i| q[i] - 20.0 * s.normal[i]);
+            let top = marks
+                .iter()
+                .filter(|m| m.side == SpotSide::Lower)
+                .filter_map(|m| m.body.face_hits_by_ray(o, s.normal).unwrap().first().map(|h| h.distance))
+                .fold(f64::INFINITY, f64::min);
+            let under = outer.face_hits_by_ray(o, s.normal).unwrap()[0].distance;
+            let want = dish.zc - (dish.rs * dish.rs - x * x).sqrt();
+            assert!(((under - top) - want).abs() < 1e-4, "{p:?} at {x} across: {} != {want}", under - top);
+        }
+    }
 }
 
 /// T216: a ring and an oval on the curved shells follow both shells turned 37° about (1, 2, 3),
-/// moved by (10, -20, 5) and read back from their records.
+/// moved by (10, -20, 5) and read back from their records; with the dimple on the picked face too
+/// (T305).
 #[test]
 fn rings_and_ovals_on_curved_sheets_follow_them_turned_and_read_back() {
     let (inner, outer) = (shell(50.0, 51.5), shell(51.5, 52.5));
@@ -454,24 +570,31 @@ fn rings_and_ovals_on_curved_sheets_follow_them_turned_and_read_back() {
         let (o, a) = (at([0.0; 3]), at(v));
         [a[0] - o[0], a[1] - o[1], a[2] - o[2]]
     };
-    let build = |inner: &Body, outer: &Body, at: &dyn Fn([f64; 3]) -> [f64; 3], turn: &dyn Fn([f64; 3]) -> [f64; 3]| {
+    let build = |inner: &Body, outer: &Body, at: &dyn Fn([f64; 3]) -> [f64; 3], turn: &dyn Fn([f64; 3]) -> [f64; 3], dimple: Option<SpotSide>| {
         let face = outer.face_hits_by_ray(at(on_shell(60.0, 0.0)), turn([-HALF[0], -HALF[1], 0.0])).unwrap()[0].face;
         let picked = [
             Projection { at: at(on_shell(52.5, -6.0)), shape: ProjectionShape::Ring { d1: 4.0, di: 2.0 } },
             Projection { at: at(on_shell(52.5, 6.0)), shape: ProjectionShape::Elongated { b1: 4.0, l1: 10.0, along: turn([0.0, 0.0, 1.0]) } },
         ];
-        projection_weld_on(&[inner, outer], 1, face, &picked, None).unwrap().into_iter().flatten().collect::<Vec<_>>()
+        projection_weld_on(&[inner, outer], 1, face, &picked, dimple).unwrap().into_iter().flatten().collect::<Vec<_>>()
     };
-    let here = build(&inner, &outer, &|p| p, &|v| v);
-    let there = build(&moved(&inner), &moved(&outer), &at, &turn);
-    assert_eq!(here.len(), there.len());
-    for (h, t) in here.iter().zip(&there) {
-        close(volume(&t.body), volume(&h.body), "a moved mark");
-        // the marks are the faces thickened by the kernel, fitted surfaces: held to 1e-5 mm, as the
-        // round projection's are
-        let (a, b) = (moved(&h.body).exact_bounds().unwrap(), t.body.exact_bounds().unwrap());
-        for (p, q) in [(a.min, b.min), (a.max, b.max)] {
-            assert!((p.x - q.x).abs() < 1e-5 && (p.y - q.y).abs() < 1e-5 && (p.z - q.z).abs() < 1e-5, "{a:?} against {b:?}");
+    // the marks are the faces thickened by the kernel, fitted surfaces: held to 1e-5 mm, as the
+    // round projection's are. The dished ones are the flat dish lifted onto the face, both curved
+    // faces fitted within a quarter of the zone tolerance (1e-5 mm) each time: their volumes to
+    // 5e-3, their boxes to 1e-4 mm.
+    for (dimple, volumes, boxes) in [(None, 1e-6, 1e-5), (Some(SpotSide::Lower), 5e-3, 1e-4)] {
+        let here = build(&inner, &outer, &|p| p, &|v| v, dimple);
+        let there = build(&moved(&inner), &moved(&outer), &at, &turn, dimple);
+        assert_eq!(here.len(), there.len());
+        for (h, t) in here.iter().zip(&there) {
+            let (vt, vh) = (volume(&t.body), volume(&h.body));
+            let within = if Some(h.side) == dimple { volumes } else { 1e-6 };
+            assert!((vt - vh).abs() <= within * vh.abs(), "a moved mark ({dimple:?}): volume {vt} != {vh}");
+            let within = if Some(h.side) == dimple { boxes } else { 1e-5 };
+            let (a, b) = (moved(&h.body).exact_bounds().unwrap(), t.body.exact_bounds().unwrap());
+            for (p, q) in [(a.min, b.min), (a.max, b.max)] {
+                assert!((p.x - q.x).abs() < within && (p.y - q.y).abs() < within && (p.z - q.z).abs() < within, "{a:?} against {b:?}");
+            }
         }
     }
 }

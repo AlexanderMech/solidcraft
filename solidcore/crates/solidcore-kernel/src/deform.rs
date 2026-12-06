@@ -11,6 +11,8 @@
 //! Currently implemented space maps:
 //! - [`surface_map::SurfaceToSurfaceMap`]: morphs geometry relative to a base surface onto
 //!   a target surface.
+//! - [`surface_map::LiftOntoSurfaceMap`]: lifts space along a direction onto a surface, every
+//!   point keeping its height over a plane square to the direction.
 
 pub mod brep;
 pub mod surface_map;
@@ -19,9 +21,10 @@ use crate::error::Result;
 use crate::kernel::Kernel;
 use crate::math::Point3;
 
-pub use brep::{deform_brep, deform_brep_by_surface, DeformOptions};
+pub use brep::{deform_brep, deform_brep_by_surface, deform_brep_onto_surface, DeformOptions};
 pub use surface_map::{
-    is_valid_direction, MapMode, ProjectionMode, SurfaceToSurfaceMap, SurfaceToSurfaceOptions,
+    is_valid_direction, LiftOntoSurfaceMap, MapMode, ProjectionMode, SurfaceToSurfaceMap,
+    SurfaceToSurfaceOptions,
 };
 
 /// Closed 3D interval box `[x, y, z]`, each coordinate stored as `(lo, hi)`.

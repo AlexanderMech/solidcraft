@@ -1210,6 +1210,173 @@ impl SpaceMap for SurfaceToSurfaceMap<'_> {
     }
 }
 
+const OP_LIFT: &str = "deform::surface_map::LiftOntoSurfaceMap";
+
+/// A 3D space deformation that lifts space along a fixed direction onto a surface: the plane
+/// through `origin` square to the direction goes onto the surface, and every point keeps its
+/// height over that plane, measured along the direction:
+/// `Φ(P) = S(u, v) + ((P - origin) · d) d`, where `(u, v)` is `P` projected along `d` onto `S`
+/// within its domain. A body standing `h` over the plane at a point stands `h` over the surface,
+/// along `d`, on the same line. Points move along `d` only, so the map keeps volume (its
+/// Jacobian's determinant is 1).
+pub struct LiftOntoSurfaceMap<'a> {
+    /// The projection along `dir` onto the surface (its base surface and frame).
+    projector: SurfaceToSurfaceMap<'a>,
+    origin: Point3,
+    /// The unit direction.
+    dir: Vec3,
+}
+
+impl<'a> LiftOntoSurfaceMap<'a> {
+    /// The lift onto `surface` over `domain` along `direction` (need not be unit), the plane
+    /// through `origin` going onto the surface; points are projected onto it within `tolerance`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolidError::InvalidInput`] if `origin` is not finite, or for those of
+    /// [`SurfaceToSurfaceMap::new`]: an empty or non-finite domain, a tolerance that is not
+    /// positive and finite, a zero or non-finite direction.
+    pub fn new(
+        surface: &'a Surface,
+        domain: Extent2d,
+        origin: Point3,
+        direction: Vec3,
+        tolerance: f64,
+    ) -> Result<Self> {
+        if !(origin.x.is_finite() && origin.y.is_finite() && origin.z.is_finite()) {
+            return Err(SolidError::invalid_input(OP_LIFT, "origin must be finite"));
+        }
+        let projector = SurfaceToSurfaceMap::new(
+            surface,
+            domain,
+            surface,
+            domain,
+            SurfaceToSurfaceOptions {
+                projection: ProjectionMode::Direction(direction),
+                map_mode: MapMode::Translate,
+                tolerance,
+                ..SurfaceToSurfaceOptions::default()
+            },
+        )?;
+        let Some((_, _, dir)) = projector.dir_frame else {
+            return Err(SolidError::invalid_input(
+                OP_LIFT,
+                "direction must be non-zero and finite",
+            ));
+        };
+        Ok(Self {
+            projector,
+            origin,
+            dir,
+        })
+    }
+
+    /// `x - origin` in intervals.
+    fn offset_from_origin(&self, x: [Ivl; 3]) -> V3<Ivl> {
+        V3 {
+            x: x[0] - Ivl::from(self.origin.x),
+            y: x[1] - Ivl::from(self.origin.y),
+            z: x[2] - Ivl::from(self.origin.z),
+        }
+    }
+}
+
+impl SpaceMap for LiftOntoSurfaceMap<'_> {
+    fn map_point(&self, k: &Kernel, p: Point3) -> Result<Point3> {
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+            return Err(SolidError::invalid_input(
+                OP_LIFT,
+                "input point must be finite",
+            ));
+        }
+        let Some((e1, e2, _)) = self.projector.dir_frame else {
+            return Err(SolidError::invalid_input(
+                OP_LIFT,
+                "direction must be non-zero and finite",
+            ));
+        };
+        let uv = self.projector.project_direction(k, p, e1, e2)?;
+        let foot = self.projector.base.evaluate_point(k, uv)?;
+        let out = foot + self.dir * (p - self.origin).dot(self.dir);
+        if !(out.x.is_finite() && out.y.is_finite() && out.z.is_finite()) {
+            return Err(SolidError::invalid_input(
+                OP_LIFT,
+                "deformation produced a non-finite point",
+            ));
+        }
+        Ok(out)
+    }
+
+    fn enclose_box(&self, k: &Kernel, p_box: Box3) -> Result<Option<Box3>> {
+        let x = p_box.map(|(lo, hi)| Ivl::new(lo, hi));
+        if !x.iter().all(|i| i.is_finite()) {
+            return Ok(None);
+        }
+        let Some(proj) = self.projector.enclose_base_uv(k, x)? else {
+            return Ok(None);
+        };
+        let Some(jet) = self.projector.base_jet(k, proj.u, proj.v, 0)? else {
+            return Ok(None);
+        };
+        let d = v3_vec(self.dir);
+        let out = v3_add(jet.p, v3_scale(d, v3_dot(self.offset_from_origin(x), d)));
+        if !v3_finite(out) {
+            return Ok(None);
+        }
+        Ok(Some([
+            (out.x.lo, out.x.hi),
+            (out.y.lo, out.y.hi),
+            (out.z.lo, out.z.hi),
+        ]))
+    }
+
+    /// `J = S_u ⊗ ∇u + S_v ⊗ ∇v + d ⊗ d`, the gradients of the projection's parameters over
+    /// the box; any clamping of the parameters to the domain goes into the slack, as
+    /// [`SurfaceToSurfaceMap`]'s does.
+    fn enclose_jet(&self, k: &Kernel, p_box: Box3) -> Result<Option<JetEnclosure>> {
+        let x = p_box.map(|(lo, hi)| Ivl::new(lo, hi));
+        if !x.iter().all(|i| i.is_finite()) {
+            return Ok(None);
+        }
+        let Some(proj) = self.projector.enclose_base_uv(k, x)? else {
+            return Ok(None);
+        };
+        let Some(jet) = self.projector.base_jet(k, proj.u, proj.v, 1)? else {
+            return Ok(None);
+        };
+        let d = [self.dir.x, self.dir.y, self.dir.z];
+        let su = [jet.su.x, jet.su.y, jet.su.z];
+        let sv = [jet.sv.x, jet.sv.y, jet.sv.z];
+        let gu = [proj.gu.x, proj.gu.y, proj.gu.z];
+        let gv = [proj.gv.x, proj.gv.y, proj.gv.z];
+
+        let mut jac_out: Jacobian3 = [[(0.0, 0.0); 3]; 3];
+        let mut slack_out: Box3 = [(0.0, 0.0); 3];
+        for ((row_out, slot), ((&d_r, &su_r), &sv_r)) in jac_out
+            .iter_mut()
+            .zip(slack_out.iter_mut())
+            .zip(d.iter().zip(su.iter()).zip(sv.iter()))
+        {
+            for (cell_out, ((&d_c, &gu_c), &gv_c)) in row_out
+                .iter_mut()
+                .zip(d.iter().zip(gu.iter()).zip(gv.iter()))
+            {
+                let entry = Ivl::from(d_r) * Ivl::from(d_c) + su_r * gu_c + sv_r * gv_c;
+                if !entry.is_finite() {
+                    return Ok(None);
+                }
+                *cell_out = (entry.lo, entry.hi);
+            }
+            let sl = su_r * proj.rho_u + sv_r * proj.rho_v;
+            if !sl.is_finite() {
+                return Ok(None);
+            }
+            *slot = (sl.lo, sl.hi);
+        }
+        Ok(Some((jac_out, slack_out)))
+    }
+}
+
 fn same_surface(a: &Surface, b: &Surface) -> bool {
     if core::ptr::eq(a, b) {
         return true;
@@ -1476,6 +1643,11 @@ fn unit_normal_jet_ivl(
 }
 
 fn clamp_linear_ivl(raw: Ivl, g: V3<Ivl>, lo: f64, hi: f64) -> (Ivl, V3<Ivl>, Ivl) {
+    // Inside the domain nothing is clamped: no slack (`round_up(0.0)` would make a tiny
+    // non-zero one, and a non-zero slack sends Direction projections to their miss check).
+    if raw.lo >= lo && raw.hi <= hi {
+        return (raw, g, IZ);
+    }
     if raw.hi <= lo {
         return (Ivl::from(lo), VZ, IZ);
     }

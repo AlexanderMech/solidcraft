@@ -1542,7 +1542,7 @@ fn settle_along_line(s: &Session, kind: &mut FeatureKind) -> Result<()> {
     if let FeatureKind::Fillet { edges, body, radius, overflow, .. } = kind
         && *overflow == FilletOverflow::AlongLine
     {
-        let along = match (edges.as_slice(), s.doc.eval(radius, Kind::Length)) {
+        let along = match (edges.as_slice(), built_length(s, radius)) {
             ([pick], Ok(r)) => solidcraft_doc::rounds_along_line(&s.model.state(), body, pick.0, r)?,
             _ => false,
         };
@@ -11601,6 +11601,54 @@ mod corner_tests {
             // the plate's six faces, and each pillar's as the first's
             assert_eq!(made.faces, 6 + copies * (one.faces - 6), "{copies} copies");
         }
+    }
+
+    #[cfg(feature = "solidcore")]
+    /// A pillar 6 mm deep whose top front edge is rounded r 8, saved as `along_line` though the round
+    /// isn't made along the line there: the copies keep the top's far edge as the first one does. With
+    /// `roll_past` the round goes on past that edge, another shape.
+    #[test]
+    fn copies_of_a_round_saved_along_a_line_keep_the_far_edge() {
+        let part = |copies: usize, overflow: &str| {
+            let mut s = Session::default();
+            run(&mut s, "solid.box", &json!({"length": 210, "width": 50, "height": 10, "body_name": "Block"}));
+            let pillar =
+                json!({"corner": [5, 5, 10], "length": 30, "width": 6, "height": 40, "operation": "join", "targets": ["Block"], "name": "Pillar"});
+            run(&mut s, "solid.box", &pillar);
+            run(&mut s, "solid.fillet", &json!({"edges": [[20, 5, 50]], "radius": 8, "overflow": "keep_edges", "name": "Round"}));
+            if copies > 1 {
+                let pattern = json!({"features": ["Pillar", "Round"], "dir1": [1, 0, 0], "count1": copies, "spacing1": 50});
+                run(&mut s, "solid.pattern.rectangular", &pattern);
+            }
+            let saved = s.doc.to_json();
+            assert!(saved.contains("\"overflow\": \"keep_edges\""), "{saved}");
+            let saved = saved.replace("\"overflow\": \"keep_edges\"", &format!("\"overflow\": \"{overflow}\""));
+            block_measure(&Session::new(solidcraft_doc::Document::from_json(&saved).unwrap()))
+        };
+        let plate = 105_000.0;
+        let one = part(1, "along_line").volume - plate;
+        let past = part(1, "roll_past").volume - plate;
+        assert!((one - past).abs() > 1.0, "keeping the edge and rolling past it are two shapes: {one} vs {past}");
+        for copies in [2, 4] {
+            let made = part(copies, "along_line").volume;
+            let want = plate + copies as f64 * one;
+            assert!((made - want).abs() < 1e-9 * want, "{copies} copies: {made} vs {want}");
+        }
+    }
+
+    #[cfg(feature = "solidcore")]
+    /// In an inch design the bare `1` of `delta + 1` is 1 in when the fillet is built, so the round
+    /// along the line is looked for at that radius too, 10 mm, and not at `delta` plus 1 mm.
+    #[test]
+    fn a_formula_radius_is_rounded_along_the_line_in_the_design_s_units() {
+        let mut s = stepped_line_part();
+        run(&mut s, "document.units", &json!({"units": "in"}));
+        run(&mut s, "parameters.add", &json!({"name": "delta", "expression": "-15.4 mm", "unit": "mm"}));
+        run(&mut s, "solid.fillet", &json!({"edges": [[25, 0, 50]], "radius": "delta + 1", "name": "Round"}));
+        assert!(s.doc.to_json().contains("\"overflow\": \"along_line\""), "{}", s.doc.to_json());
+        let (along, _) = stepped_line_volumes(10.0);
+        let made = block_measure(&s).volume;
+        assert!((made - along).abs() < 1e-9 * along, "{made} vs {along}");
     }
 
     #[cfg(feature = "solidcore")]

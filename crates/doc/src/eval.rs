@@ -21412,6 +21412,14 @@ fn blend_raw(
         FeatureKind::Chamfer { overflow, .. } => Some(kernel::fillet_overflow_scope(overflow.kernel())),
         _ => None,
     };
+    // A copy of a round along its line does at that edge what the fillet itself does, also where
+    // the round isn't made along the line. Its own scope: `overflow_scope` reports a chamfer's cut.
+    let _along_scope = match &f.kind {
+        FeatureKind::Fillet { overflow: overflow @ crate::FilletOverflow::AlongLine, fit, style, .. } if fit.is_exact() && style.is_constant() => {
+            Some(kernel::fillet_overflow_scope(overflow.kernel()))
+        }
+        _ => None,
+    };
     #[cfg(test)]
     if mb.name.starts_with(KEEP_EDGES_FAIL_BODY) && matches!(&f.kind, FeatureKind::Chamfer { overflow: crate::FilletOverflow::KeepEdges, .. }) {
         return Err(DocError::Invalid("keeping the edge failed (forced by a test)".into()));

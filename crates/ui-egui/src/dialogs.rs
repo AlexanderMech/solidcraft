@@ -10989,10 +10989,15 @@ fn kept_edge_radii(d: &Dialog, radius: &str, lone_edges: bool, edges: &Value) ->
 fn line_pick(s: &Session, d: &Dialog) -> Option<Vec3> {
     let [Sel::Edge { body, index, .. }] = d.picked_edges.as_slice() else { return None };
     let items = &d.inputs.first()?.items;
-    if items.len() < 2 || !items.iter().all(|x| is_straight_edge(s, x)) {
+    let st = crate::open_meshing::session_world(s);
+    let straight = |x: &Sel| {
+        matches!(x, Sel::Edge { body, index, .. }
+            if st.body(body).is_some_and(|b| solidcraft_engine::kernel::datum::edge_line(&b.body, *index).is_ok()))
+    };
+    if items.len() < 2 || !items.iter().all(straight) {
         return None;
     }
-    crate::open_meshing::session_world(s).body(body)?.mesh().edges.get(*index).map(|e| polyline_mid(e))
+    solidcraft_engine::kernel::edge_middle(&st.body(body)?.body, *index).ok().flatten()
 }
 
 fn edges_by_body(s: &Session, picks: &[Sel]) -> Vec<(String, Vec<Vec3>)> {

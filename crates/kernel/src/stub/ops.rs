@@ -786,6 +786,15 @@ pub fn fillet_max_each(_body: &Body, _edges: &[Vec3], _radius: f64, _turn: Fille
     refused("fillet max each")
 }
 
+/// The round of one edge along the edge's whole line: none, as this build makes no fillet
+/// ([`fillet_removing`] refuses).
+///
+/// # Errors
+/// Never, in the stub build.
+pub fn fillet_along_line(_body: &Body, _edge: Vec3, _radius: f64) -> Result<Option<Body>> {
+    Ok(None)
+}
+
 /// Two equal rounds on the edges of a step that use up its riser, built as a pair where
 /// [`fillet_removing`] refuses them.
 ///

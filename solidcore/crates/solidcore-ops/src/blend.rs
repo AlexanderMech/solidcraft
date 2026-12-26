@@ -498,6 +498,12 @@ pub enum EdgeOverflow {
     /// again a round that was refused and left such a ride out ([`edge_rides_left`]): a round
     /// that builds without it keeps its result.
     RideEdges,
+    /// The round of one straight outside edge between flat faces runs on along the edge's line, past
+    /// its ends and over the edges that carry the line on, to where they end: one cylinder, tangent
+    /// to the picked edge's two faces, that runs out through the other faces beside the line in a
+    /// crease ([`solidcore::blend::run_out::plan_along_line`]). For one edge of [`Blend::Round`]
+    /// with no setbacks; whatever it is not defined for is refused, never built another way.
+    AlongLine,
 }
 
 impl EdgeOverflow {
@@ -4121,6 +4127,83 @@ fn or_without_knot_stops(run: impl Fn() -> Result<Blended>) -> Result<Blended> {
     }
 }
 
+/// The round of one edge along its whole line ([`EdgeOverflow::AlongLine`]), `body` untouched where it
+/// is refused.
+///
+/// # Errors
+/// [`Error::Argument`] for an index past the edges, or sizes that are not one radius;
+/// [`Error::Unsupported`] with why the round is not defined, is not needed or does not build;
+/// [`Error::NoRoom`] for a radius larger than the faces beside the line allow; a cancel, a spent
+/// budget or a change of the body meanwhile as it comes.
+#[allow(clippy::too_many_arguments)]
+fn round_along_line(
+    body: &Body,
+    order: Option<&crate::Order>,
+    kind: Blend,
+    edges: &[usize],
+    sizes: &[f64],
+    setbacks: &[SetBack],
+    corners: Corners,
+    options: BlendOptions,
+) -> Result<Blended> {
+    let &[radius] = sizes else {
+        return Err(Error::Argument);
+    };
+    if !size_ok(radius) {
+        return Err(Error::Argument);
+    }
+    if edges.len() != 1
+        || kind != Blend::Round
+        || !setbacks.is_empty()
+        || corners != Corners::Filled
+    {
+        return Err(Error::Unsupported(
+            "a round along its edge's line: it takes one edge, with a constant radius and no corner setbacks",
+        ));
+    }
+    let note = crate::session::note();
+    let code = crate::session::code_now();
+    let made = match crate::attempts::run_opt("ops.blend.along_line", || {
+        blend_running_out(
+            body,
+            order,
+            kind,
+            edges,
+            sizes,
+            options.contract,
+            options.judge,
+            RunOutPlan::AlongLine,
+        )
+    }) {
+        // a cut that fails is no such round, as one that takes something else is not: the caller
+        // builds the edge's own round
+        Err(ref e)
+            if !matches!(
+                e,
+                Error::Cancelled
+                    | Error::OutOfFuel { .. }
+                    | Error::ChangedMeanwhile
+                    | Error::Argument
+                    | Error::Unsupported(_)
+                    | Error::NoRoom
+            ) =>
+        {
+            crate::session::note_back(note);
+            crate::session::code_back(code);
+            None
+        }
+        made => made?,
+    };
+    made.map(|made| Blended {
+        dropped: vec![false],
+        holes: Vec::new(),
+        made,
+    })
+    .ok_or(Error::Unsupported(
+        "a round along its edge's line: something else stands in its way, or an opening cuts it",
+    ))
+}
+
 /// [`blend_impl`], each path it tries recorded ([`crate::attempts`]).
 #[allow(clippy::too_many_arguments)]
 fn blend_impl_tried(
@@ -4145,6 +4228,9 @@ fn blend_impl_tried(
         input_checked: false,
         ..options
     };
+    if options.edge_overflow == EdgeOverflow::AlongLine {
+        return round_along_line(body, order, kind, edges, sizes, setbacks, corners, options);
+    }
     if options.paired_riser {
         let round = one_radius(kind, sizes)
             && corners == Corners::Filled
@@ -11291,9 +11377,9 @@ fn blend_running_out(
     which: RunOutPlan,
 ) -> Result<Option<Vec<usize>>> {
     use solidcore::blend::run_out::{
-        plan, plan_chamfer_cut, plan_past_narrow_ends, plan_past_narrow_side,
+        plan, plan_along_line, plan_chamfer_cut, plan_past_narrow_ends, plan_past_narrow_side,
         plan_past_overlapping_strips, plan_past_swallowed_chain, plan_past_swallowed_strip,
-        plan_past_swallowed_strips, plan_to_square_ends, RunOutKind,
+        plan_past_swallowed_strips, plan_to_square_ends, AlongLineRefusal, RunOutKind,
     };
     let kind = match kind {
         Blend::Chamfer => RunOutKind::Chamfer,
@@ -11318,10 +11404,23 @@ fn blend_running_out(
         for &i in edges {
             match edge_order.get(i) {
                 Some(&e) if b.edge_list().contains(&e) => picked.push(e),
+                _ if which == RunOutPlan::AlongLine => return Ok(Err(Error::Argument)),
                 _ => return Ok(Ok(None)),
             }
         }
         let planned = match which {
+            RunOutPlan::AlongLine => {
+                let (&[e], &[radius]) = (picked.as_slice(), each) else {
+                    return Ok(Err(Error::Argument));
+                };
+                match plan_along_line(k, b, e, radius)? {
+                    Ok(p) => Some(vec![p]),
+                    Err(AlongLineRefusal::Unsupported(why)) => {
+                        return Ok(Err(Error::Unsupported(why)))
+                    }
+                    Err(AlongLineRefusal::NoRoom) => return Ok(Err(Error::NoRoom)),
+                }
+            }
             RunOutPlan::PastNarrowEnds => plan_past_narrow_ends(k, b, &picked, kind, each)?,
             // bands that overlap on a strip are the strip plans' to hold to what they take
             RunOutPlan::PastSwallowedEdges => plan_past_swallowed_chain(k, b, &picked, kind, each)?,
@@ -11500,8 +11599,13 @@ fn blend_running_out(
         // standing. A failure here leaves it so too, except a stop, or where all that stands
         // has to stay.
         // What stands on a swallowed strip stands on neither face the round runs on to: it would
-        // be carried down askew, so the part coming apart is refused below.
-        if !p.concave && !p.cut_together && which != RunOutPlan::PastOverlappingStrips {
+        // be carried down askew, so the part coming apart is refused below. A round along its
+        // whole line takes its closed form or nothing.
+        if !p.concave
+            && !p.cut_together
+            && which != RunOutPlan::PastOverlappingStrips
+            && which != RunOutPlan::AlongLine
+        {
             match leaving_what_stands(out, &blended, &pieces, p, whole.is_some()) {
                 Ok(Some(standing)) => blended = standing,
                 Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => return Err(e),
@@ -11543,6 +11647,7 @@ fn blend_running_out(
         RunOutPlan::PastSwallowedStrip
             | RunOutPlan::PastSwallowedStrips
             | RunOutPlan::PastOverlappingStrips
+            | RunOutPlan::AlongLine
     ) {
         let (solids, shells) = solids_and_shells(&snapshot)?;
         let (left, bounding) = solids_and_shells(&out)?;
@@ -11944,6 +12049,9 @@ enum RunOutPlan {
         /// Chamfers that meet at a vertex are cut too, together.
         meeting: bool,
     },
+    /// Instead of the executives, where asked ([`EdgeOverflow::AlongLine`]): one round carried on over
+    /// the edges on its edge's line ([`solidcore::blend::run_out::plan_along_line`]).
+    AlongLine,
 }
 
 /// A run-out's section carried along its edge's line, as the record's planar region.

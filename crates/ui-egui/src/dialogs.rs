@@ -1122,7 +1122,8 @@ pub struct Dialog {
     pub(crate) parting_flat_back: std::cell::RefCell<Option<(String, bool)>>,
     pick_listing: std::cell::RefCell<Option<std::sync::Arc<pick_list::Listing>>>,
     /// An extrude Press Pull opened with nothing selected: its first pick may be a curved face or
-    /// an edge, which reopens Press Pull on it (an offset or a fillet).
+    /// an edge, which reopens Press Pull on it (an offset or a fillet). A curved face added to its
+    /// flat ones does the same ([`Dialog::press_pull_adds_curved`]).
     pub press_pull: bool,
     /// The operation the window chooses by itself (#6901).
     pub op_auto: crate::op_auto::OpAuto,
@@ -3403,6 +3404,10 @@ impl Dialog {
         if inp.rejects(&sel) {
             return None;
         }
+        // Offset Face has no place for a profile already picked, so the curved face is not taken.
+        if self.press_pull_adds_curved(s, &sel) && !inp.items.iter().all(|x| matches!(x, Sel::Face { .. })) {
+            return None;
+        }
         let coil = matches!(self.kind, Kind::Primitive { cmd: "solid.coil", .. });
         (!inp.is_axis() || if coil { coil_takes_as_axis(s, &sel) } else { takes_as_axis(s, &sel) })
             .then_some(sel)
@@ -3503,6 +3508,34 @@ impl Dialog {
             Hit::ConstructionPoint { name, feature } => Some(Sel::ConstructionPoint { name: name.clone(), feature: *feature }),
             _ => None,
         }
+    }
+
+    /// Whether `sel` adds a curved face to the picks of an extrude Press Pull opened, which an
+    /// extrude cannot take. Not when the pick is the automatic To Object
+    /// ([`Dialog::take_extrude_target`]), nor when it takes a face already picked out again.
+    pub(crate) fn press_pull_adds_curved(&self, s: &Session, sel: &Sel) -> bool {
+        let Kind::Extrude { smart, .. } = &self.kind else { return false };
+        self.press_pull
+            && self.active == 0
+            && (!smart.auto_to_object || smart.profiles_chosen)
+            && matches!(sel, Sel::Face { body, index, .. } if planar_face(s, body, *index).is_none())
+            && self.inputs.first().is_some_and(|i| !i.items.is_empty() && !i.items.iter().any(|x| selection::same_item(x, sel)))
+    }
+
+    /// The distance typed or dragged in an extrude, as Offset Face counts it: along the face's
+    /// outward normal, so a reversed extrude's is negated. `None` while it is still the one the
+    /// window opened with, or the extent is not one distance to one side.
+    pub(crate) fn extrude_distance_as_offset(&self, app: &SolveApp) -> Option<String> {
+        let Kind::Extrude { distance, direction, all, .. } = &self.kind else { return None };
+        if *direction > 1 || *all || to_object_on(&self.inputs) || distance.trim().is_empty() || *distance == extrude_start_distance(app) {
+            return None;
+        }
+        if *direction == 0 {
+            return Some(distance.clone());
+        }
+        // `w = 5` and `=w / 2` cannot stand inside a larger expression.
+        let value = solidcraft_engine::doc::expr::definition(distance).map_or(distance.as_str(), |(_, value)| value);
+        Some(format!("-({})", solidcraft_engine::doc::expr::without_formula_marker(value).trim()))
     }
 
     /// Take a pick as the extrude's To Object (see [`Dialog::extrude_target`]): the extent turns to

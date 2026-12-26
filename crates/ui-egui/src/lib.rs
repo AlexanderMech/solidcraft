@@ -4483,8 +4483,8 @@ impl SolveApp {
             if let Some(d) = &mut self.dialog {
                 // Opened by Press Pull, so the dialog says so, whatever was picked (#11705).
                 d.press_pull = true;
-                if empty && let Some(input) = d.inputs.first_mut() {
-                    input.accept |= selection::FACES | selection::EDGES;
+                if let Some(input) = d.inputs.first_mut() {
+                    input.accept |= if empty { selection::FACES | selection::EDGES } else { selection::FACES };
                 }
                 press_pull_panel = true;
             }

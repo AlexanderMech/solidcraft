@@ -1798,6 +1798,129 @@ fn press_pull_then_curved_face_offsets_it() {
     assert!(matches!(app.dialog.as_ref().unwrap().kind, Kind::Extrude { .. }));
 }
 
+/// Press Pull started with nothing selected, then picks as the viewport makes them: a flat face
+/// and then a hole's wall go over to Offset Face with both faces and the distance already typed,
+/// turned to the outward normal; the wall first gives the same, and picking it again takes it out.
+#[test]
+fn press_pull_then_flat_and_curved_faces_offsets_them_all() {
+    let open = |auto_to_object: bool, id: &str| {
+        let mut app = app_with(json!([
+            {"command": "solid.box", "params": {"length": 40, "width": 30, "height": 20}},
+            {"command": "solid.cylinder", "params": {"radius": 5, "height": 20, "base": [20, 15, 0], "operation": "cut"}}
+        ]));
+        app.preferences.extrude_auto_to_object = auto_to_object;
+        let st = app.session.model.state();
+        let wall = st.body("Body1").unwrap().body.faces(0.01).unwrap().into_iter().find(|f| f.plane_normal.is_none()).unwrap().index;
+        drop(st);
+        let Sel::Face { index: top, .. } = face(&app, Vec3::new(20.0, 15.0, 20.0)) else { panic!("no top face") };
+        app.start(id);
+        let hit = |index, point| crate::viewport::Hit::Face { body: "Body1".into(), index, point };
+        (app, hit(top, Vec3::new(5.0, 5.0, 20.0)), hit(wall, Vec3::new(25.0, 15.0, 10.0)))
+    };
+    // False when the open dialog does not take the face.
+    let click = |app: &mut SolveApp, hit: &crate::viewport::Hit| {
+        let sel = app.dialog.as_ref().unwrap().candidate(&app.session, hit);
+        if let Some(sel) = sel.clone() {
+            crate::viewport::dialog_pick(app, hit, sel);
+        }
+        sel.is_some()
+    };
+    let set = |app: &mut SolveApp, text: &str, dir: usize| {
+        let Some(Dialog { kind: Kind::Extrude { distance, direction, .. }, .. }) = &mut app.dialog else { panic!("extrude") };
+        (*distance, *direction) = (text.into(), dir);
+    };
+    let offset = |app: &SolveApp| {
+        let d = app.dialog.as_ref().unwrap();
+        let Kind::OffsetFaces { distance } = &d.kind else { panic!("{:?}", d.kind) };
+        (d.inputs[0].items.len(), distance.clone())
+    };
+
+    // Nothing typed, or a symmetric or two-sided extrude: Offset Face's own distance.
+    for (typed, dir, want) in [
+        (None, 0, "2 mm"),
+        (Some("3"), 0, "3"),
+        (Some("3"), 1, "-(3)"),
+        (Some("=1 + 2"), 1, "-(1 + 2)"),
+        (Some("3"), 2, "2 mm"),
+        (Some("3"), 3, "2 mm"),
+    ] {
+        let (mut app, top, wall) = open(false, "solid.press_pull");
+        assert!(click(&mut app, &top));
+        assert!(matches!(app.dialog.as_ref().unwrap().kind, Kind::Extrude { .. }));
+        if let Some(text) = typed {
+            set(&mut app, text, dir);
+        }
+        assert!(click(&mut app, &wall));
+        assert_eq!(offset(&app), (2, want.to_string()));
+        let cmds = apply_commands(&app, app.dialog.as_ref().unwrap()).unwrap();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].0, "solid.offset_face");
+        assert_eq!(cmds[0].1["faces"].as_array().unwrap().len(), 2);
+        // The wall again: only the top is left, still an offset.
+        assert!(click(&mut app, &wall));
+        assert_eq!(offset(&app), (1, want.to_string()));
+    }
+
+    // The wall first, then the top.
+    let (mut app, top, wall) = open(false, "solid.press_pull");
+    assert!(click(&mut app, &wall) && click(&mut app, &top));
+    assert_eq!(offset(&app).0, 2);
+
+    // The top selected before Press Pull starts, then the wall.
+    let (mut app, _, wall) = open(false, "solid.press_pull");
+    crate::dialogs::cancel(&mut app);
+    let top = face(&app, Vec3::new(20.0, 15.0, 20.0));
+    start(&mut app, vec![top], "solid.press_pull");
+    assert!(click(&mut app, &wall));
+    assert_eq!(offset(&app).0, 2);
+
+    // A profile has no place in Offset Face: it stays, and the wall is not taken.
+    let (mut app, _, wall) = open(false, "solid.press_pull");
+    app.dialog.as_mut().unwrap().inputs[0].items = vec![Sel::Profile { sketch: 1, index: 0 }];
+    assert!(!click(&mut app, &wall));
+    let d = app.dialog.as_ref().unwrap();
+    assert!(matches!(d.kind, Kind::Extrude { .. }));
+    assert_eq!(d.inputs[0].items.len(), 1);
+
+    // A fillet's round face after a flat one joins the offset; its fillet does not reopen.
+    let mut app = app_with(json!([
+        {"command": "solid.box", "params": {"length": 40, "width": 30, "height": 20}},
+        {"command": "solid.fillet", "params": {"edges": [[20, 0, 20]], "radius": 3}}
+    ]));
+    app.preferences.extrude_auto_to_object = false;
+    let st = app.session.model.state();
+    let round = st.body("Body1").unwrap().body.faces(0.01).unwrap().into_iter().find(|f| f.plane_normal.is_none()).unwrap().index;
+    drop(st);
+    let top = face(&app, Vec3::new(20.0, 16.5, 20.0));
+    start(&mut app, vec![top], "solid.press_pull");
+    set(&mut app, "5", 0);
+    let p = Vec3::new(20.0, 3.0 - 3.0 * std::f64::consts::FRAC_1_SQRT_2, 17.0 + 3.0 * std::f64::consts::FRAC_1_SQRT_2);
+    assert!(click(&mut app, &crate::viewport::Hit::Face { body: "Body1".into(), index: round, point: p }));
+    assert_eq!(offset(&app), (2, "5".to_string()));
+    assert!(app.dialog.as_ref().unwrap().editing.is_none());
+
+    // With Extrude to a picked target on (the default), the wall is what the top goes to...
+    let (mut app, top, wall) = open(true, "solid.press_pull");
+    assert!(click(&mut app, &top) && click(&mut app, &wall));
+    let d = app.dialog.as_ref().unwrap();
+    assert!(matches!(d.kind, Kind::Extrude { .. }));
+    assert!(d.inputs.iter().any(|i| i.label == "To Object" && i.items.len() == 1));
+    // ...unless the Profiles box was clicked into, which adds the pick.
+    let (mut app, top, wall) = open(true, "solid.press_pull");
+    assert!(click(&mut app, &top));
+    if let Some(Dialog { kind: Kind::Extrude { smart, .. }, .. }) = &mut app.dialog {
+        smart.profiles_chosen = true;
+    }
+    assert!(click(&mut app, &wall));
+    assert_eq!(offset(&app).0, 2);
+
+    // A plain Extrude still takes no curved face.
+    let (mut app, top, wall) = open(false, "solid.extrude");
+    assert!(click(&mut app, &top));
+    assert!(!click(&mut app, &wall));
+    assert!(matches!(app.dialog.as_ref().unwrap().kind, Kind::Extrude { .. }));
+}
+
 /// Whether an accessibility node labeled `text` is drawn inside the published rect
 /// `rect_handle` ("dialog:header" is the dialog's heading band), so a same-named widget
 /// elsewhere on screen cannot satisfy the check.

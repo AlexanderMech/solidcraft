@@ -1835,21 +1835,22 @@ fn press_pull_then_flat_and_curved_faces_offsets_them_all() {
         (d.inputs[0].items.len(), distance.clone())
     };
 
-    // Nothing typed, or a symmetric or two-sided extrude: Offset Face's own distance.
+    // Nothing typed or turned round, or a symmetric or two-sided extrude: Offset Face's own distance.
     for (typed, dir, want) in [
         (None, 0, "2 mm"),
+        (None, 1, "-(10 mm)"),
         (Some("3"), 0, "3"),
         (Some("3"), 1, "-(3)"),
         (Some("=1 + 2"), 1, "-(1 + 2)"),
+        (Some("w = 3"), 1, "w = -(3)"),
         (Some("3"), 2, "2 mm"),
         (Some("3"), 3, "2 mm"),
     ] {
         let (mut app, top, wall) = open(false, "solid.press_pull");
         assert!(click(&mut app, &top));
         assert!(matches!(app.dialog.as_ref().unwrap().kind, Kind::Extrude { .. }));
-        if let Some(text) = typed {
-            set(&mut app, text, dir);
-        }
+        let text = typed.map_or_else(|| crate::dialogs::extrude_start_distance(&app), Into::into);
+        set(&mut app, &text, dir);
         assert!(click(&mut app, &wall));
         assert_eq!(offset(&app), (2, want.to_string()));
         let cmds = apply_commands(&app, app.dialog.as_ref().unwrap()).unwrap();
@@ -1859,6 +1860,11 @@ fn press_pull_then_flat_and_curved_faces_offsets_them_all() {
         // The wall again: only the top is left, still an offset.
         assert!(click(&mut app, &wall));
         assert_eq!(offset(&app), (1, want.to_string()));
+        if want.starts_with("w =") {
+            let d = app.dialog.clone().unwrap();
+            apply(&mut app, &d);
+            assert!(app.session.doc.params.iter().any(|p| p.name == "w"), "the parameter is made");
+        }
     }
 
     // The wall first, then the top.
@@ -1898,6 +1904,14 @@ fn press_pull_then_flat_and_curved_faces_offsets_them_all() {
     assert!(click(&mut app, &crate::viewport::Hit::Face { body: "Body1".into(), index: round, point: p }));
     assert_eq!(offset(&app), (2, "5".to_string()));
     assert!(app.dialog.as_ref().unwrap().editing.is_none());
+    // Both selected before Press Pull starts, in either order: the same.
+    let (top, round) = (face(&app, Vec3::new(20.0, 16.5, 20.0)), Sel::Face { body: "Body1".into(), index: round, point: p });
+    for picks in [vec![top.clone(), round.clone()], vec![round, top]] {
+        crate::dialogs::cancel(&mut app);
+        start(&mut app, picks, "solid.press_pull");
+        assert_eq!(offset(&app).0, 2);
+        assert!(app.dialog.as_ref().unwrap().editing.is_none());
+    }
 
     // With Extrude to a picked target on (the default), the wall is what the top goes to...
     let (mut app, top, wall) = open(true, "solid.press_pull");

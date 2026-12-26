@@ -3527,15 +3527,18 @@ impl Dialog {
     /// window opened with, or the extent is not one distance to one side.
     pub(crate) fn extrude_distance_as_offset(&self, app: &SolveApp) -> Option<String> {
         let Kind::Extrude { distance, direction, all, .. } = &self.kind else { return None };
-        if *direction > 1 || *all || to_object_on(&self.inputs) || distance.trim().is_empty() || *distance == extrude_start_distance(app) {
+        if *direction > 1 || *all || to_object_on(&self.inputs) || distance.trim().is_empty() {
             return None;
         }
         if *direction == 0 {
-            return Some(distance.clone());
+            return (*distance != extrude_start_distance(app)).then(|| distance.clone());
         }
-        // `w = 5` and `=w / 2` cannot stand inside a larger expression.
-        let value = solidcraft_engine::doc::expr::definition(distance).map_or(distance.as_str(), |(_, value)| value);
-        Some(format!("-({})", solidcraft_engine::doc::expr::without_formula_marker(value).trim()))
+        // `w = 5` and `=w / 2` cannot stand inside a larger expression; `w` is still defined.
+        let negated = |value: &str| format!("-({})", solidcraft_engine::doc::expr::without_formula_marker(value).trim());
+        Some(match solidcraft_engine::doc::expr::definition(distance) {
+            Some((name, value)) => format!("{name} = {}", negated(value)),
+            None => negated(distance),
+        })
     }
 
     /// Take a pick as the extrude's To Object (see [`Dialog::extrude_target`]): the extent turns to

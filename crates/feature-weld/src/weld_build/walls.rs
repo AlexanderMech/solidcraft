@@ -10,8 +10,8 @@ use solidcraft_kernel::api::{Loop2, Plane, Region2, Vec2};
 use solidcraft_kernel::{Body, extrude_planar_regions, union_all};
 
 use super::{
-    Asking, BuiltWeld, Picked, Result, WeldNotice, arr, boxes_beyond, build_as_is, cross, dot, fillet_joints, fillet_size, joint_faces, on_face,
-    open_foot, picked, standing_first, to_segment, vadd, vscale, vsub, vunit,
+    Asking, BuiltWeld, Picked, Result, WeldNotice, arr, boxes_beyond, build_as_is, cross, dot, fillet_joints, fillet_size, joint_faces, on_face, open_foot,
+    picked, standing_first, to_segment, vadd, vscale, vsub, vunit,
 };
 use crate::weld::{WeldPick, WeldSettings};
 use crate::weld_fillet::{FilletPick, FilletSize};
@@ -187,7 +187,7 @@ fn close<'p>(
 }
 
 /// The edges of a foot that meet end to end from edge `start`.
-fn ring(edges: &[open_foot::LevelEdge], start: usize) -> Vec<usize> {
+pub(super) fn ring(edges: &[open_foot::LevelEdge], start: usize) -> Vec<usize> {
     let mut round = vec![start];
     let mut i = 0;
     while let Some(&k) = round.get(i) {

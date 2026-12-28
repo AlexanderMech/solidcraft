@@ -143,6 +143,8 @@ mod shared;
 mod shared_ends;
 mod size_fit;
 pub use size_fit::SizeFit;
+mod broken_seam;
+pub mod flat_plate;
 mod hollow;
 mod in_a_row;
 mod open_corner;

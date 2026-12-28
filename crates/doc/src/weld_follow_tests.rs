@@ -70,6 +70,7 @@ fn saved(s: WeldSettings) -> WeldSettings {
         suppressed: false,
         symbol_deleted: false,
         review: None,
+        tests: Vec::new(),
     };
     serde_json::from_value::<WeldRecord>(serde_json::to_value(&record).unwrap()).unwrap().settings
 }
@@ -487,8 +488,7 @@ fn a_contact_surface_weld_never_goes_on_under_another_foot_w623() {
                 assert!((total(&built.bodies) - want).abs() < 1e-3, "{p:?}: {}", total(&built.bodies));
                 let on_its_side = |b: &solidcraft_kernel::Body| b.exact_bounds().is_ok_and(|r| (r.min.x + r.max.x) * side > 0.0);
                 assert!(both || built.bodies.iter().all(on_its_side), "{p:?}: under the foot clicked");
-                let said =
-                    built.notices.iter().filter_map(|n| n.text()).filter(|text| text.contains("Cut off this weld's part")).collect::<Vec<_>>();
+                let said = built.notices.iter().filter_map(|n| n.text()).filter(|text| text.contains("Cut off this weld's part")).collect::<Vec<_>>();
                 (saved(f.settings), said)
             };
             if side < 0.0 && !both {
@@ -960,6 +960,7 @@ fn design(features: Vec<Value>, marker: Option<usize>, welds: Vec<WeldSettings>)
             suppressed: false,
             symbol_deleted: false,
             review: None,
+            tests: Vec::new(),
         })
         .collect();
     let doc = crate::Document { features: serde_json::from_value(Value::Array(features)).unwrap(), marker, welds, ..crate::Document::default() };

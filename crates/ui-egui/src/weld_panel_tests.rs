@@ -710,6 +710,60 @@ fn tail_items_below_each_other_is_offered_for_two_or_more_w550() {
     }
 }
 
+/// W71: the extent of the table's row picked is suggested with its edition, and goes on the weld by a click alone. EXC3
+/// asks 10 % of a fillet over 12 mm; a design with no class is asked for one. Rows (with "Not set"): 4 for a fillet, 7 for
+/// a butt weld, 6 where it does not go through; for a spot weld no row, only the methods to plan by hand (N6).
+#[test]
+fn the_testing_extent_is_suggested_for_the_row_picked_and_planned_by_a_click_w71() {
+    use crate::dialogs::tool_body::{Picks, ToolBody};
+    use crate::tool_form::{Element, Field};
+    use solidcraft_engine::doc::weld::ExecutionClass;
+    /// The row picked, the button clicked, the fields there, the rows offered and what the extent's hint says.
+    #[derive(Default)]
+    struct Host(Option<usize>, &'static str, Vec<String>, usize, String);
+    impl ToolBody for Host {
+        fn picks(&mut self, _: Picks<'_>) {}
+        fn fields(&mut self, fields: Vec<Field<'_>>) {
+            for field in fields {
+                self.2.push(field.id.to_string());
+                match field.element {
+                    Element::Choice { selected, options, .. } if field.id == "testing_row" => {
+                        self.3 = options.len();
+                        *selected = self.0.unwrap_or(*selected);
+                    }
+                    Element::Action { clicked, .. } => *clicked = field.id == self.1,
+                    Element::Hint(said) if field.id == "testing_extent" => self.4 = said.to_owned(),
+                    _ => {}
+                }
+            }
+        }
+    }
+    crate::i18n::install();
+    let shown = |state: &mut WeldPanelState, row, click| {
+        let mut host = Host { 0: row, 1: click, ..Host::default() };
+        state.testing_group(&mut host);
+        host
+    };
+    let mut state = WeldPanelState::default();
+    let host = shown(&mut state, None, "");
+    assert!(host.2.iter().any(|id| id == "testing_class") && host.3 == 4 && host.4.is_empty(), "{:?}", host.2);
+    state.testing.class = Some(ExecutionClass::Exc3);
+    let host = shown(&mut state, Some(1), "");
+    assert!(host.4.contains("10 %") && host.4.contains("BS EN 1090-2:2008+A1:2011"), "{}", host.4);
+    assert!(!host.2.iter().any(|id| id == "testing_class") && state.ndt_methods.is_empty(), "suggested, not planned");
+    shown(&mut state, None, "testing_plan_MT");
+    assert_eq!(state.ndt_methods.iter().map(|(method, percent)| (method.as_str(), *percent)).collect::<Vec<_>>(), [("MT", 10.0)]);
+    shown(&mut state, None, "testing_clear");
+    assert!(state.ndt_methods.is_empty());
+    state.weld_type = WeldType::Butt;
+    assert_eq!(shown(&mut state, None, "").3, 7);
+    state.partial_penetration = true;
+    assert_eq!(shown(&mut state, None, "").3, 6);
+    state.weld_type = WeldType::Spot;
+    let ids = shown(&mut state, None, "").2;
+    assert!(ids.iter().any(|id| id == "testing_method") && !ids.iter().any(|id| id == "testing_row"), "{ids:?}");
+}
+
 #[test]
 fn weld_symbol_invalid_sizes_paint_basic_geometry_without_panicking() {
     for typ in [WeldType::Fillet, WeldType::Butt] {
@@ -1300,11 +1354,9 @@ fn weld_lengths_are_measured_by_their_own_side_s_joints_w490() {
     };
     let (one, two) = (vec![200.0], vec![110.0, 100.0]);
     let (on_one, on_two) = ((125.0, [0.0, 200.0]), (15.0, [0.0, 100.0]));
-    for (joint_paths, want) in [
-        (vec![one.clone(), two.clone()], [on_one, on_two]),
-        (vec![two.clone(), one], [on_two, on_one]),
-        (vec![two], [on_two, on_two]),
-    ] {
+    for (joint_paths, want) in
+        [(vec![one.clone(), two.clone()], [on_one, on_two]), (vec![two.clone(), one], [on_two, on_one]), (vec![two], [on_two, on_two])]
+    {
         let section_runs = vec![row(false), row(true)];
         let state = WeldPanelState { spans: true, path_length: Some(200.0), joint_paths, section_runs, ..Default::default() };
         let got = [false, true].map(|side| state.section_span(side, 1).map(|span| (span.start, span.room)).unwrap());
@@ -1615,9 +1667,12 @@ fn weld_symbol_iso_a_side_shows_by_the_line_the_symbol_sits_on() {
         state.side = side;
         let record = symbol::record(&state).expect("record");
         let drawing = record
-            .draw(symbol::convention(&state).unwrap(), Style::default(), |v| Ok((v.to_string(), v)), |text, height| {
-                text.chars().count() as f64 * height * 0.6
-            })
+            .draw(
+                symbol::convention(&state).unwrap(),
+                Style::default(),
+                |v| Ok((v.to_string(), v)),
+                |text, height| text.chars().count() as f64 * height * 0.6,
+            )
             .expect("drawing");
         let dashed: Vec<f64> = drawing
             .items
@@ -2685,13 +2740,8 @@ fn from_to_and_intermittent_leave_the_panel_its_width_w530() {
         }
     }
     let ctx = context();
-    let placed = |number: u32, a: f64, b: f64| PlacedSection {
-        number,
-        ends: [[a, 0.0, 0.0], [b, 0.0, 0.0]],
-        skip: false,
-        other_side: false,
-        along: [a, b],
-    };
+    let placed =
+        |number: u32, a: f64, b: f64| PlacedSection { number, ends: [[a, 0.0, 0.0], [b, 0.0, 0.0]], skip: false, other_side: false, along: [a, b] };
     let mut labels = Labels::default();
     for unit in [("mm", 1.0), ("in", 25.4)] {
         for by_gap in [0, 1] {

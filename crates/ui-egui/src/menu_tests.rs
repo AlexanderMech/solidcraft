@@ -13,6 +13,25 @@ use crate::ui_kit::Item;
 use crate::viewport::Hit;
 use crate::{Services, SolveApp};
 
+/// W71: a weld's menu enters a test's result with a day on it, and takes the last one away.
+#[test]
+fn a_weld_s_menu_enters_a_test_result_w71() {
+    let mut app = SolveApp::new(Session::default(), Services::default());
+    crate::dialogs_weld::tests::tee_weld(&mut app, 0);
+    let target = Target::Weld { id: app.session.doc.welds[0].id };
+    let items = |app: &SolveApp| context_menu::entries(app, &target).into_iter().filter(|i| i.id == "weld.inspection").collect::<Vec<_>>();
+    // five methods with three results each, and nothing to take away yet
+    let take = |app: &SolveApp| find(&items(app), "Take Away the Last").enabled;
+    assert_eq!((items(&app).len(), take(&app)), (16, false));
+    act(&mut app, &target, "Rejected");
+    let kept = app.session.doc.welds[0].tests.clone();
+    assert_eq!((kept.len(), kept[0].method.as_str(), kept[0].result.name()), (1, "VT", "rejected"));
+    assert!(kept[0].date.is_some() && kept[0].validate().is_ok(), "{kept:?}");
+    assert!(take(&app));
+    act(&mut app, &target, "Take Away the Last");
+    assert!(app.session.doc.welds[0].tests.is_empty());
+}
+
 /// T283: a weld's menu marks how far its review is and ticks the mark it has.
 #[test]
 fn a_weld_s_menu_marks_its_review_t283() {

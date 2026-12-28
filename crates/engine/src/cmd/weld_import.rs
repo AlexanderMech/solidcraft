@@ -73,7 +73,8 @@ fn import_points(s: &mut Session, p: &Value) -> Result<Value> {
         WeldImportDuplicates::Skip => Duplicates::Skip,
         WeldImportDuplicates::Update => Duplicates::Update,
     };
-    let options = Options { duplicate_distance: params.duplicate_distance.unwrap_or(DUPLICATE_DISTANCE), system: params.system, duplicates, coordinates };
+    let options =
+        Options { duplicate_distance: params.duplicate_distance.unwrap_or(DUPLICATE_DISTANCE), system: params.system, duplicates, coordinates };
     let state = s.world_state().map_err(|e| bad(CMD, e.to_string()))?;
     // The parts are the design's bodies; weld beads are display only and not among them (#24180 W77).
     let parts: Vec<&solidcraft_doc::ModelBody> = state.bodies.iter().collect();
@@ -103,6 +104,7 @@ fn import_points(s: &mut Session, p: &Value) -> Result<Value> {
             suppressed: false,
             symbol_deleted: false,
             review: None,
+            tests: Vec::new(),
         });
         numbers.push(number);
     }

@@ -441,7 +441,7 @@ fn a_fillet_leg_that_leaves_the_through_face_only_at_its_end_is_refused() {
 /// 6000 mm³ more; one of 8 meets the bevel's own toe on the way (8 up at one end, 4.002 at the other): 8 × 8 / 2 × 120 =
 /// 3840 more, one body (N3), and refused with blended toes, naming the bevel. Blended toes on the groove's own face, 1 high and run out 1, build too, with more metal than its flat face.
 #[test]
-fn a_stem_bevel_drifting_past_the_tolerance_is_refused_with_or_without_a_fillet() {
+fn a_stem_bevel_drifting_past_the_tolerance_is_followed_under_a_fillet_and_blended_toes() {
     let from = Plane { origin: Vec3::new(0.0, 0.0, -40.0), ..Plane::XY };
     let through = swept_by(&from, &[(-40.0, -8.0), (40.0, -8.0), (40.0, 0.0), (-40.0, 0.0)], 200.0);
     let block = plate(&[(0.0, 0.0), (10.0, 0.0), (10.0, 60.0), (0.0, 60.0)]);
@@ -460,8 +460,22 @@ fn a_stem_bevel_drifting_past_the_tolerance_is_refused_with_or_without_a_fillet(
     for picks in [[&s, &t], [&t, &s]] {
         let got = groove_weld(picks, &flat()).unwrap_err();
         assert!(matches!(got, GrooveRefusal::GrooveFaceNotStraight { face, .. } if face == bevel[0]), "{got:?}");
-        let got = groove_fillet_weld(picks, &flat(), legs(8.0, 8.0)).unwrap_err();
-        assert!(matches!(got, GrooveRefusal::GrooveFaceNotStraight { face, .. } if face == bevel[0]), "{got:?}");
+        let got = groove_fillet_weld(picks, &flat(), legs(10.0, 10.0)).unwrap();
+        let (laid, all) = (got.body.volume_at(1e-9).unwrap(), want + 6000.0);
+        assert!((laid - all).abs() <= 1e-4 * all, "{laid} != {all}");
+        assert!(got.notes().iter().any(|n| n.text.contains("the weld follows it")), "{:?}", got.notes());
+        let blended = FillOptions { face: Contour::ConvexBlended { height: 1.0, overlap: 1.0 }, ..flat() };
+        let laid = groove_weld(picks, &blended).unwrap().body.volume_at(1e-9).unwrap();
+        assert!(laid > want + 1.0, "{laid}");
+        // H124: 2 asked: the triangles as they are and 10 x 2 under the whole stem, 2400 more, the plate's face kept (y 0);
+        // legs of 12 pass the groove's toe, 8 + 2 up, all along: 12 x 12 / 2 x 120 = 8640 on that
+        let body = groove_weld_to_part_end_at_gap(picks, &flat(), Some(2.0), false).unwrap().body;
+        let (laid, all) = (body.volume_at(1e-9).unwrap(), want + 2400.0);
+        assert!((laid - all).abs() <= 1e-4 * all, "2 asked: {laid} != {all}");
+        assert!(bounds(&body).0[1].abs() < 1e-6, "2 asked: {:?}", bounds(&body));
+        let fillet = TFillet { gap: Some(2.0), ..legs(12.0, 12.0) };
+        let (laid, all) = (groove_fillet_weld(picks, &flat(), fillet).unwrap().body.volume_at(1e-9).unwrap(), all + 8640.0);
+        assert!((laid - all).abs() <= 1e-4 * all, "2 asked under a fillet: {laid} != {all}");
     }
 }
 

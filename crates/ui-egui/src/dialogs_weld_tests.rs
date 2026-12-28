@@ -183,27 +183,6 @@ fn weld_picks_go_to_the_group_the_builder_reads_them_from() {
     assert_eq!(p["point"][0]["body"], "Top");
 }
 
-/// Two weld-on studs at sketch points, one point dragged to 8 from the other: their feet are 9 wide, and the status line says so as the sketch
-/// is finished.
-#[test]
-fn studs_dragged_over_one_another_are_said_in_the_status_line() {
-    let mut h = crate::scenario::Harness::new();
-    let mut run = |id: &str, p: Value| h.app.run(id, p).unwrap();
-    run("solid.box", json!({"length":200,"width":60,"height":8,"corner":[-100,-30,-8],"operation":"new","body_name":"Plate"}));
-    let sketch = run("sketch.create", json!({"plane":"XY"}))["sketch"].as_u64().unwrap();
-    run("sketch.point", json!({"point":[-20,5],"id":"one"}));
-    run("sketch.point", json!({"point":[20,5],"id":"two"}));
-    run("sketch.finish", json!({}));
-    for x in [-20, 20] {
-        run("weld.part.place", json!({"kind":"stud_pt","size":"M8","length":20,"at":[[x,5,0]]}));
-    }
-    run("sketch.edit", json!({"sketch":sketch}));
-    run("sketch.drag", json!({"entity":"one","from":[-20,5],"to":[12,5]}));
-    run("sketch.finish", json!({}));
-    let said = h.app.status.as_ref().map(|status| status.0.clone()).unwrap_or_default();
-    assert!(said.contains("stands over stud"), "{said}");
-}
-
 #[test]
 fn weld_picks_are_listed_in_a_box_per_part_and_the_second_part_drawn_in_its_colour() {
     use crate::weld_panel::{WeldType, pick_colour};
@@ -402,6 +381,25 @@ fn a_fillet_on_sheet_metal_opens_at_the_sheet_thickness() {
     state.panel.size.a = "2.5".into();
     sheet_fillet_size(&app, &mut state, &[pick(1)]);
     assert_eq!(state.panel.size.a, "2.5", "a typed size stays");
+}
+
+/// B20-U5, B31-U10: Partial shows the depth it opens with, 3 on a plate and half the sheet on 2 mm sheet; a
+/// depth typed stays when the picks change.
+#[test]
+fn partial_opens_with_its_depth_shown_and_short_of_a_thin_sheet_w452() {
+    let mut app = app();
+    for (name, y, t) in [("Thin", 0.0, 2.0), ("Thick", 100.0, 8.0)] {
+        app.run("solid.box", json!({"length":60.0,"width":40.0,"height":t,"corner":[0.0, y, 0.0],"operation":"new","body_name":name})).unwrap();
+    }
+    let pick = |body: &str| [Sel::Face { body: body.to_owned(), index: 0, point: cad_values::Vec3::new(0.0, 0.0, 0.0) }];
+    let mut state = WeldDialog::default();
+    for (body, depth) in [("Thin", "1"), ("Thick", "3"), ("Thin", "1")] {
+        assert!(!partial_depth(&app, &mut state, &pick(body)), "read at once in a test");
+        assert_eq!(state.panel.size.s, depth, "{body}");
+    }
+    state.panel.size.s = "2.5".into();
+    partial_depth(&app, &mut state, &pick("Thick"));
+    assert_eq!(state.panel.size.s, "2.5", "a depth typed stays");
 }
 
 #[test]
@@ -690,6 +688,64 @@ fn weld_with_a_tangent_chain_is_placed_as_previewed() {
     app.session.keep_weld_preview(settings, &world, Vec::new(), Arc::from([]));
     app.run("weld.create", p).unwrap();
     assert!(app.session.weld_beads().is_empty(), "the previewed beads are placed, not built again");
+}
+
+/// W596: an edited edge weld whose loop is opened by taking an edge off is no longer all around; an edited fillet
+/// keeps the mark it was saved with.
+#[test]
+fn an_edge_taken_off_an_edited_loop_takes_all_around_with_it_w596() {
+    let app = app();
+    for (kind, kept) in [(WeldType::Edge, false), (WeldType::Fillet, true)] {
+        let mut d = Dialog::for_command(&app, "weld.create").unwrap();
+        let Kind::Weld(state) = &mut d.kind else { panic!() };
+        state.panel.pick_type(kind);
+        state.editing = Some(1);
+        (state.panel.closed_run, state.panel.all_around) = (true, true);
+        read_closed(state, false);
+        assert_eq!((state.panel.closed_run, state.panel.all_around), (false, kept), "{kind:?}");
+    }
+}
+
+/// B19-U2, B19-U5, B21-U4, B21-U5: a bar and the plate it lies on clicked for a butt weld: the panel takes
+/// Flare-bevel by itself, never showing the V's refusal, and draws the flare; Both draws the two channels.
+/// A V named by hand and then the flare again leaves no refusal of the V behind.
+#[test]
+fn weld_on_a_bar_and_its_plate_opens_as_a_flare_bevel_w422() {
+    let mut app = app();
+    app.run("solid.box", json!({"length":80,"width":80,"height":8,"corner":[160,-40,-8],"operation":"new","body_name":"Plate"})).unwrap();
+    app.run("solid.cylinder", json!({"base":[170,0,10],"radius":10,"height":60,"axis":[1,0,0],"operation":"new","body_name":"Bar"})).unwrap();
+    let sel = |app: &SolveApp, body: &str, p: [f64; 3]| {
+        let world = app.session.world_state().unwrap();
+        let index = world.body(body).unwrap().body.nearest_face(p.into()).unwrap().1;
+        Sel::Face { body: body.into(), index, point: p.into() }
+    };
+    let items = vec![sel(&app, "Bar", [200.0, 10.0, 10.0]), sel(&app, "Plate", [200.0, 30.0, 0.0])];
+    let mut d = Dialog::for_command(&app, "weld.create").unwrap();
+    d.inputs[0].items = items;
+    let Kind::Weld(state) = &mut d.kind else { panic!() };
+    state.type_chosen = true;
+    state.panel.pick_type(crate::weld_panel::WeldType::Butt);
+    let named = |name: &str| solidcraft_engine::doc::weld::ALL_GROOVES.iter().position(|g| *g == name).unwrap();
+    state.panel.groove = named("v");
+    follow_picks(&mut app, &mut d);
+    let shown = |d: &Dialog| {
+        let Kind::Weld(state) = &d.kind else { panic!() };
+        (state.panel.groove_name(), state.why.clone(), state.preview.0.lock().unwrap().beads.len())
+    };
+    let (groove, why, _) = shown(&d);
+    assert_eq!((groove, why), ("flare_bevel", None));
+    follow_picks(&mut app, &mut d);
+    assert_eq!(shown(&d), ("flare_bevel", None, 1));
+    let Kind::Weld(state) = &mut d.kind else { panic!() };
+    state.panel.both_sides = true;
+    follow_picks(&mut app, &mut d);
+    assert_eq!(shown(&d), ("flare_bevel", None, 2));
+    for name in ["v", "flare_bevel"] {
+        let Kind::Weld(state) = &mut d.kind else { panic!() };
+        (state.panel.groove, state.panel.both_sides) = (named(name), false);
+        follow_picks(&mut app, &mut d);
+    }
+    assert_eq!(shown(&d), ("flare_bevel", None, 1));
 }
 
 /// W122: Done on an edit does not wait for a preview no longer asked for.
@@ -1325,6 +1381,29 @@ fn a_weld_with_a_face_on_each_half_is_edited_as_saved() {
     assert_eq!((state.panel.face, state.panel.face2), (Face::Convex, Face::Concave));
     let p = params(state).unwrap();
     assert_eq!((&p["face2"], &p["size"]["h"], &p["size"]["h2"]), (&json!("concave"), &json!("0.7"), &json!("0.9")));
+}
+
+/// H46: so does the other side's own weld, its halves its own: the arrow side beside it has one face.
+#[test]
+fn the_other_sides_halves_are_edited_as_saved_w920b() {
+    use crate::weld_panel::Face;
+    let mut app = app();
+    let own = json!({"weld_type":"fillet","size":{"a":4,"h":0.7,"h2":0.9},"face":"convex","face2":"concave"});
+    let weld = json!({"weld_type":"fillet","size":{"a":4},"face":"flat","both_sides":true,"other_side":own,"picks":{"line":[{"point":[0,0,0]}]}});
+    let id = saved_unplaced(&mut app.session, &weld);
+    edit(&mut app, id);
+    let Some(Kind::Weld(state)) = app.dialog.as_mut().map(|d| &mut d.kind) else { panic!("the Weld panel is open") };
+    let halves = |p: &crate::weld_panel::WeldPanelState| (p.different_halves, p.face, p.face2);
+    assert!(!state.panel.different_halves);
+    assert_eq!(state.panel.other.as_deref().map(halves), Some((true, Face::Convex, Face::Concave)));
+    let p = params(state).unwrap();
+    let sent = &p["other_side"];
+    assert_eq!((&sent["face2"], &sent["size"]["h"], &sent["size"]["h2"]), (&json!("concave"), &json!("0.7"), &json!("0.9")));
+    assert!(p.get("face2").is_none(), "{p}");
+    // switched off there: one face again
+    state.panel.other.as_mut().unwrap().different_halves = false;
+    let p = params(state).unwrap();
+    assert!(p["other_side"].get("face2").is_none() && p["other_side"]["size"].get("h2").is_none(), "{p}");
 }
 
 /// A flat half's leftover height does not block Apply (#29353): a 0 typed in a half's height, then

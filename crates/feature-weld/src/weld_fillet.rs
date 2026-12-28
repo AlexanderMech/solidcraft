@@ -707,6 +707,13 @@ pub fn fillet_weld(weld: &FilletWeld) -> Result<Fillet> {
     let flat = std::cell::Cell::new(false);
     let mut bodies = groups.iter().map(|(shapes, spans, along)| {
         let within = if along.is_empty() { within.clone() } else { stretches_within(along, &within) };
+        if let [Run { edge, faces: Some([f, g]), .. }] = runs.as_slice()
+            && along.is_empty()
+            && let Some(ends) = edge_ends(weld.part, *edge)
+            && let Some(body) = laid_directly(weld, &[weld.part], [(0, *f), (0, *g)], ends, spans, *shapes)
+        {
+            return Ok((body, Vec::new()));
+        }
         convex_or_flat(face, &flat, |face| bead::weld(weld.part, &runs, face, spans, &within, *shapes, &weld.corner)).map_err(bead_refusal)
     });
     let (body, corners) = bodies.next().ok_or(FilletRefusal::AllSectionsSkipped)??;
@@ -1224,6 +1231,10 @@ fn edge_pieces(part: &Body, edges: &[usize]) -> Result<Vec<JointRead>> {
 /// builds, so a query that fails tells nothing (the kernel's cancel arrives as a failure too, and
 /// the weld is built by then).
 fn hole_notices(parts: &[&Body], placed: &[Placed], joints: &[usize], face: BeadFace, spans: &[[f64; 2]], notices: &mut Vec<FilletNotice>) {
+    // (a hole anywhere in a part, a tube's open end, has the kernel find every joint again)
+    if !placed.iter().any(|p| hole_near(parts, p)) {
+        return;
+    }
     let Ok(holes) = bead::holes_under(parts, placed, face, spans) else {
         return;
     };
@@ -1234,6 +1245,115 @@ fn hole_notices(parts: &[&Body], placed: &[Placed], joints: &[usize], face: Bead
         let notice = FilletNotice::HoleUnderToe { joint, part: hole.part };
         if !notices.contains(&notice) {
             notices.push(notice);
+        }
+    }
+}
+
+/// Whether the hole the kernel told under a toe of `one` in part `part` is there: asked again over
+/// each stretch in two parts. The kernel tells a hole too where its proof does not finish, and it
+/// halves the hole's rim and the joint to prove them apart: a rim that runs beside the root from the
+/// joint's one end to its other (a cap's side over a tube's bore, B17-10) is halved at the joint's own
+/// places for ever, whichever side of the root it is on. Cut at the golden section the two never fall
+/// on the same places. `true` where the kernel gives no answer: told, as it was.
+fn hole_there(parts: &[&Body], one: &Placed, part: usize, face: BeadFace, spans: &[[f64; 2]]) -> bool {
+    const GOLDEN: f64 = 0.618_033_988_749_895;
+    let whole = [[0.0, 1.0]];
+    let asked = if spans.is_empty() { &whole[..] } else { spans };
+    let cut = |[from, to]: [f64; 2]| from + GOLDEN * (to - from);
+    let first: Vec<[f64; 2]> = asked.iter().map(|&s| [s[0], cut(s)]).collect();
+    let last: Vec<[f64; 2]> = asked.iter().map(|&s| [cut(s), s[1]]).collect();
+    [first, last].iter().any(|spans| {
+        bead::holes_under(parts, std::slice::from_ref(one), face, spans).map_or(true, |found| found.iter().any(|hole| hole.part == part))
+    })
+}
+
+/// Whether a hole may lie under a toe of the bead `placed`: a face of its joint, or one flat with it
+/// that the toe may run on onto, has more than one loop. `true` where that is not read.
+fn hole_near(parts: &[&Body], placed: &Placed) -> bool {
+    use solidcraft_kernel::{FaceSurface, face_surface};
+    let faces = match placed {
+        Placed::Run { part, run } => match run.faces {
+            Some([f, g]) => [(*part, f), (*part, g)],
+            None => return true,
+        },
+        Placed::Meet(Meet { parts: [a, b], faces: [f, g], .. }) | Placed::Between(Between { parts: [a, b], faces: [f, g], .. }) => {
+            [(*a, *f), (*b, *g)]
+        }
+        _ => return true,
+    };
+    faces.into_iter().any(|(part, f)| {
+        let Some(&body) = parts.get(part) else { return true };
+        let Some(FaceSurface::Plane { normal, .. }) = face_surface(body, f) else { return true };
+        let n = normal.vec();
+        (0..body.face_count()).filter(|&h| body.topology().face_loops(h).is_none_or(|loops| loops.len() > 1)).any(|h| match face_surface(body, h) {
+            Some(FaceSurface::Plane { normal, .. }) => cad_geom::about_line::lean(normal.vec(), n) > 1.0 - 1e-6,
+            Some(_) => false,
+            None => true,
+        })
+    })
+}
+
+/// The lengths `spans` (fractions of the joint from the first of its `ends`) of `weld` along its one
+/// joint, between the flat faces `on`, made without the kernel's bead
+/// ([`crate::weld_build::direct::straight_lengths`]). `None` for shaped ends, a face on each half, a
+/// whole joint, and wherever they are not made so.
+fn laid_directly(weld: &FilletWeld, parts: &[&Body], on: [(usize, usize); 2], ends: [Vec3; 2], spans: &[[f64; 2]], shapes: [End; 2]) -> Option<Body> {
+    if spans.is_empty() || shapes != [End::Square; 2] || weld.second.is_some() {
+        return None;
+    }
+    let at = |t: f64| {
+        let p = ends[0] + (ends[1] - ends[0]) * t;
+        [p.x, p.y, p.z]
+    };
+    let lines: Vec<[[f64; 3]; 2]> = spans.iter().map(|span| span.map(at)).collect();
+    crate::weld_build::direct::straight_lengths(parts, on, weld.size, weld.face, &lines)
+}
+
+/// Whether faces `faces` of `parts` (in order) are flat and neither has an edge that runs along the
+/// other's plane: a joint of two flat faces runs along an edge of one of them, so these have none.
+/// `false` where that is not plain.
+pub(crate) fn no_edge_between(parts: [&Body; 2], faces: [usize; 2]) -> bool {
+    use solidcraft_kernel::{EdgeCurveKind, FaceSurface, face_surface};
+    let plane = |i: usize| match face_surface(parts[i], faces[i]) {
+        Some(FaceSurface::Plane { normal, point }) => Some((normal.vec(), point)),
+        _ => None,
+    };
+    let (Some(one), Some(two)) = (plane(0), plane(1)) else { return false };
+    [(0, two), (1, one)].into_iter().all(|(i, (n, at))| {
+        // (`Body::edge_faces_and_points` runs its lines this close to a curved edge)
+        let chord = (parts[i].size() * 1e-3).max(1e-4);
+        let edges = parts[i].edge_faces_and_points();
+        !edges.iter().enumerate().filter(|(_, (of, _))| of.contains(&(faces[i] as u32))).any(|(e, (_, points))| {
+            let line = matches!(parts[i].edge_curve_kind(e), EdgeCurveKind::Line);
+            let near = crate::weld_build::TOUCH + if line { 0.0 } else { chord };
+            let on = |p: &Vec3| cad_geom::about_line::lean(*p - at, n).abs() <= near;
+            points.len() < 2 || points.windows(2).any(|w| w.iter().all(on))
+        })
+    })
+}
+
+/// Whether [`among`] refuses `parts` for `pick` because it names no joint: an edge with no inside
+/// corner ([`FilletRefusal::NoCorner`]), or two flat faces of two parts that meet along no edge
+/// ([`FilletRefusal::FacesApart`]). `false` where that is not plain, for [`among`] to find out.
+pub(crate) fn names_no_joint(pick: &FilletPick, parts: &[&Body]) -> bool {
+    match *pick {
+        FilletPick::Edge(p) => parts.iter().all(|part| match bead::edge_near(part, p) {
+            Ok(None) => true,
+            Ok(Some(edge)) => bead::corners(part, edge).is_ok_and(|corners| corners.is_empty()),
+            Err(_) => false,
+        }),
+        FilletPick::Faces(points) => {
+            let Ok(reach) = profiles::zone_tolerance() else { return false };
+            // the first part that holds each point, as [`among`] has it
+            let on = points.map(|p| {
+                for (at, part) in parts.iter().enumerate() {
+                    if let Some(f) = part.face_within(p.into(), reach).ok()? {
+                        return Some((at, f));
+                    }
+                }
+                None
+            });
+            matches!(on, [Some((a, f)), Some((b, g))] if a != b && no_edge_between([parts[a], parts[b]], [f, g]))
         }
     }
 }
@@ -2025,7 +2145,20 @@ fn among(weld: &FilletWeld, size: Size, face: BeadFace) -> Result<Fillet> {
     for (shapes, group, along) in &groups {
         let _span = solidcraft_profile::span("weld", "fillet_bead_among");
         let among = |face: BeadFace| bead::weld_among(&parts, &joints, face, group, *shapes, &stops, along, &weld.corner);
-        let (body, at, read) = convex_or_flat(face, &flat, among).map_err(|e| among_refusal(e, !stops.is_empty(), &angles))?;
+        // the one joint's faces and ends, where it is one stretch
+        let straight = match (joints.as_slice(), reads.as_slice()) {
+            (
+                [Placed::Meet(Meet { parts: [a, b], faces: [f, g], .. }) | Placed::Between(Between { parts: [a, b], faces: [f, g], .. })],
+                [(1, _, ends, _)],
+            ) => Some(([(*a, *f), (*b, *g)], *ends)),
+            ([Placed::Run { part, run }], _) => run.faces.zip(edge_ends(parts[*part], run.edge)).map(|(on, ends)| (on.map(|f| (*part, f)), ends)),
+            _ => None,
+        };
+        let direct = straight.filter(|_| along.is_empty()).and_then(|(on, ends)| laid_directly(weld, &parts, on, ends, group, *shapes));
+        let (body, at, read) = match direct {
+            Some(body) => (body, Vec::new(), Vec::new()),
+            None => convex_or_flat(face, &flat, among).map_err(|e| among_refusal(e, !stops.is_empty(), &angles))?,
+        };
         // the first body's corners: the one `body` below
         if bodies.is_empty() {
             corners = read;

@@ -1717,10 +1717,14 @@ pub struct WeldCreateParams {
     /// one layer is thick. Omitted: rounded on a part, square on a sketch.
     #[serde(default)]
     pub smooth_edges: Option<String>,
-    /// Welding symbol built from the settings; validated using the geometry record's rules.
+    /// What the symbol says whatever the weld is: `by_hand`, values set on the symbol alone, the rest
+    /// following the weld as it is built; or a whole symbol, kept where it differs from the weld's
+    /// own. The bead is the same either way, and the reply's notes tell where symbol and weld differ.
+    /// Omitted: the weld's own symbol (with `replace`, what the weld replaced had set by hand stays);
+    /// null: the weld's own.
     #[serde(default)]
-    #[schemars(with = "Option<SymbolSchema>")]
-    pub symbol: Option<solidcraft_feature_weld::symbol_drawing::Weld>,
+    #[schemars(with = "Option<SymbolGiven>")]
+    pub symbol: Option<serde_json::Value>,
     /// How its symbol looks in the 3D view; a part left out takes the design's default.
     #[serde(default)]
     #[schemars(with = "Option<SymbolLookSchema>")]
@@ -2026,6 +2030,7 @@ pub enum Contour {
     Flush,
     Convex,
     Concave,
+    ToesBlended,
 }
 
 /// Identity assigned to the new weld graphic.

@@ -638,8 +638,8 @@ pub(crate) fn to(app: &mut SolveApp, proj: &Proj, p: Pos2) {
                         let value = if joint.kind.is_angle(d.axis.index) { wanted.to_degrees() } else { wanted };
                         let own = if step.is_some() { app.session.undo.pop() } else { None };
                         let before = app.session.doc.clone();
-                        let reply =
-                            app.run_now("joint.drive", json!({"joint":d.axis.joint,"index":d.axis.index,"value":value,"quiet":true,"continuous":true}));
+                        let reply = app
+                            .run_now("joint.drive", json!({"joint":d.axis.joint,"index":d.axis.index,"value":value,"quiet":true,"continuous":true}));
                         let pushed = reply.is_ok() && !Arc::ptr_eq(&before, &app.session.doc);
                         if let Some(own_step) = own {
                             if pushed {

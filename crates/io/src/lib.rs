@@ -2013,7 +2013,13 @@ pub type Folders = std::collections::BTreeMap<String, Vec<String>>;
 
 /// Write the selected bodies (all when `bodies` is empty) as the bodies of one STEP product, those
 /// that `folders` names in a product for each of their folders. Otherwise as [`export_step_products`].
-pub fn export_step_in_folders(state: &ModelState, bodies: &[String], name: &str, meta: &Metadata, folders: &Folders) -> Result<(Vec<u8>, Vec<String>)> {
+pub fn export_step_in_folders(
+    state: &ModelState,
+    bodies: &[String],
+    name: &str,
+    meta: &Metadata,
+    folders: &Folders,
+) -> Result<(Vec<u8>, Vec<String>)> {
     step_in_folders(state, bodies, name, meta, folders, false)
 }
 

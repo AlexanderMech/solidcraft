@@ -17,8 +17,8 @@
 
 mod halves;
 mod kept;
-mod on_sketch;
 mod limits;
+mod on_sketch;
 mod pieces;
 
 pub use limits::{same_planes, take_limits, with_limits, with_planes};

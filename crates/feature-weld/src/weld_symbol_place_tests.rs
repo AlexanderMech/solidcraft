@@ -708,13 +708,8 @@ fn each_sign_gives_its_own_side_s_built_size_w533() {
     use crate::symbol_drawing::Size;
     use crate::weld::{WeldOtherSide, WeldSpans};
     use crate::weld_build::WeldNotice;
-    let both = WeldSettings {
-        weld_type: "fillet".into(),
-        size: [("a".to_owned(), 5.0)].into(),
-        size_by_leg: false,
-        both_sides: true,
-        ..Default::default()
-    };
+    let both =
+        WeldSettings { weld_type: "fillet".into(), size: [("a".to_owned(), 5.0)].into(), size_by_leg: false, both_sides: true, ..Default::default() };
     let smaller = |share: f64| vec![WeldNotice::SizeReduced { share }];
     let told = |arrow: Vec<WeldNotice>, other: Vec<WeldNotice>| {
         let mut all: Vec<WeldNotice> = arrow.iter().chain(&other).cloned().collect();
@@ -1146,7 +1141,13 @@ fn every_weld_type_says_its_numbers_in_iso_a_b_and_aws_w575() {
         // a plug's depth of filling (5.6, 5.7; none: filled), slots in a row n × l (e) (Table 6 No. 4.3)
         (r#"{"weld_type":"plug","size":{}}"#, "arrow plug", "arrow plug", true, ""),
         (r#"{"weld_type":"plug","penetration":"partial","size":{"s":5}}"#, "arrow plug 5", "arrow plug 5", true, ""),
-        (r#"{"weld_type":"plug","size":{},"spans":{"count":3,"length_mm":20,"pitch_mm":50}}"#, "arrow plug 3×20 (30)", "arrow plug 20-50 (3)", true, ""),
+        (
+            r#"{"weld_type":"plug","size":{},"spans":{"count":3,"length_mm":20,"pitch_mm":50}}"#,
+            "arrow plug 3×20 (30)",
+            "arrow plug 20-50 (3)",
+            true,
+            "",
+        ),
         (r#"{"weld_type":"spot","size":{"d":5}}"#, "arrow resistance spot 5", "arrow resistance spot 5", false, ""),
         (r#"{"weld_type":"spot","size":{"d":5},"process":"21"}"#, "arrow resistance spot 5", "arrow resistance spot 5", false, "tail 21"),
         (r#"{"weld_type":"spot","size":{"d":5},"process":"52"}"#, "arrow spot 5", "arrow spot 5", true, "tail 52"),
@@ -1727,10 +1728,7 @@ fn a_symbol_set_by_hand_is_not_converted_to_its_corner_w494() {
     let corners = || [Some(1.0 / 0.75_f64.sqrt()), None];
     let own = s.symbol().unwrap();
     let shown = s.symbol_in_view(Some(&own), &[], corners, 1.0).unwrap().arrow_side.unwrap().size;
-    assert!(
-        matches!(shown, Some(Size::DeepPenetrationThroat { total_mm: 8.0, nominal_mm }) if (nominal_mm - 5.2).abs() < 1e-9),
-        "{shown:?}"
-    );
+    assert!(matches!(shown, Some(Size::DeepPenetrationThroat { total_mm: 8.0, nominal_mm }) if (nominal_mm - 5.2).abs() < 1e-9), "{shown:?}");
     let mut by_hand = own;
     by_hand.arrow_side.as_mut().unwrap().size = Some(Size::DeepPenetrationThroat { total_mm: 8.0, nominal_mm: 5.0 });
     assert_eq!(s.symbol_in_view(Some(&by_hand), &[], corners, 1.0), Some(by_hand));
@@ -1801,7 +1799,8 @@ fn a_throat_set_on_an_aws_symbol_is_the_leg_of_its_own_corner_w513() {
 #[test]
 fn staggered_is_set_on_the_symbol_alone() {
     use crate::weld_symbol_by_hand::SymbolByHand;
-    let weld = |rest: &str| serde_json::from_str::<WeldSettings>(&format!(r#"{{"weld_type":"fillet","size":{{"a":3}},"both_sides":true{rest}}}"#)).unwrap();
+    let weld =
+        |rest: &str| serde_json::from_str::<WeldSettings>(&format!(r#"{{"weld_type":"fillet","size":{{"a":3}},"both_sides":true{rest}}}"#)).unwrap();
     let rows = weld(r#","spans":{"count":3,"length_mm":30,"pitch_mm":60},"symbol_by_hand":{"staggered":true}"#);
     let own = rows.own_symbol(1.0).unwrap();
     assert_eq!((own.is_staggered(), rows.by_hand_refused()), (false, None));
@@ -1823,7 +1822,8 @@ fn staggered_is_set_on_the_symbol_alone() {
 fn a_symbol_by_hand_holds_only_what_differs_w503() {
     use crate::symbol_drawing::{Contour, Kind, Size};
     use crate::weld_symbol_by_hand::SymbolByHand;
-    let own = WeldSettings { weld_type: "fillet".into(), size: [("a".to_owned(), 3.0)].into(), size_by_leg: false, ..Default::default() }.symbol().unwrap();
+    let own =
+        WeldSettings { weld_type: "fillet".into(), size: [("a".to_owned(), 3.0)].into(), size_by_leg: false, ..Default::default() }.symbol().unwrap();
     assert!(SymbolByHand::between(&own, &own).is_empty());
     let mut given = own.clone();
     given.tail = Some("by hand".into());

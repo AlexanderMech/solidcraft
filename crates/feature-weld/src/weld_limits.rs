@@ -178,10 +178,8 @@ impl WeldSettings {
         let (Some(limits), Some([[start, length], _])) = (&mut self.limits, last) else { return };
         limits.last = last;
         let typed = self.extent.unwrap_or([0.0, length]);
-        self.extent = Some([
-            if limits.from.is_some() { start } else { typed[0] },
-            if limits.to.is_some() || limits.to_end { length } else { typed[1] },
-        ]);
+        self.extent =
+            Some([if limits.from.is_some() { start } else { typed[0] }, if limits.to.is_some() || limits.to_end { length } else { typed[1] }]);
     }
 }
 

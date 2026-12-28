@@ -695,6 +695,10 @@ pub fn copy_for(placed: &Session, choice: &Choice) -> std::result::Result<ViewCo
     let joints = &copy.doc.assembly.joints;
     let want: Vec<(u64, Vec<f64>)> = want.into_iter().filter(|(joint, _)| joints.iter().any(|j| j.id == *joint)).collect();
     if !want.is_empty() {
+        // (a weld holds there what its beads touch there: H71)
+        if choice.evaluates() {
+            copy.tie_welds_to_step();
+        }
         drive_with_contact(&mut copy, &want, &given).map_err(|_| Unmeasured::NotPosed)?;
     }
     if let Exploded::View(id) = choice.exploded {

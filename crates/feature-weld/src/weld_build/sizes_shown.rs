@@ -3,8 +3,8 @@
 
 use cad_geom::vector::direction_between;
 use solidcraft_geom::PlaneGeom;
-use solidcraft_kernel::{Body, PathSeg, affine};
 use solidcraft_kernel::api::{Plane, Vec3};
+use solidcraft_kernel::{Body, PathSeg, affine};
 
 use super::size_arrows::{SizeArrows, middle, plane_at, size_arrows};
 use super::{
@@ -220,9 +220,8 @@ fn seam(s: &WeldSettings, parts: &[(&str, &Body)]) -> Option<Seam> {
         plates.extend(other_plate(s, group, parts).ok().flatten().map(|(part, _)| part));
     }
     // (a flare's may be read off an edge of its round side, which looks at the other part: no way out of both)
-    let behind = |body: &Body| {
-        solidcraft_kernel::levels_along_direction(body, Vec3::from(at), Vec3::from(tie.side)).is_ok_and(|[_, top]| top <= TOUCH)
-    };
+    let behind =
+        |body: &Body| solidcraft_kernel::levels_along_direction(body, Vec3::from(at), Vec3::from(tie.side)).is_ok_and(|[_, top]| top <= TOUCH);
     if FLARE_GROOVES.contains(&s.groove.as_str()) && !plates.iter().all(|&i| behind(parts[i].1)) {
         return None;
     }

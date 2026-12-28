@@ -127,7 +127,8 @@ pub(crate) fn follow_patterns(s: &mut Session, before: &Document) -> WeldsAlong 
     let gone: BTreeSet<u64> = copies_of(before).into_iter().flatten().filter(|id| !is.contains(id)).collect();
     if !gone.is_empty() {
         let frames = before.body_frames_with_source(&s.model.state());
-        let parts: BTreeSet<&str> = frames.iter().filter(|(_, _, _, path, _)| path.iter().any(|id| gone.contains(id))).map(|(name, ..)| name.as_str()).collect();
+        let parts: BTreeSet<&str> =
+            frames.iter().filter(|(_, _, _, path, _)| path.iter().any(|id| gone.contains(id))).map(|(name, ..)| name.as_str()).collect();
         take_away(s, before, &parts);
     }
     let was: BTreeSet<u64> = before.occurrences.iter().map(|o| o.id).collect();
@@ -592,9 +593,14 @@ fn body_steps(s: &Session, f: &Feature, pairs: &[(String, String)], old: &BTreeS
             let Some((to, _, there)) = copies.first() else { return true };
             // (a mirror makes one copy, whose corners need not come in the same order)
             let image = |by: &Mat, (_, _, here): &Shown<'_>| {
-                mirror || (!here.is_empty() && here.len() == there.len() && here.iter().zip(there).all(|(p, q)| solidcraft_doc::apply_point(by, *p).dist(*q) <= ACCURACY))
+                mirror
+                    || (!here.is_empty()
+                        && here.len() == there.len()
+                        && here.iter().zip(there).all(|(p, q)| solidcraft_doc::apply_point(by, *p).dist(*q) <= ACCURACY))
             };
-            let Some((by, (from, at, _))) = motions.iter().find_map(|by| Some((*by, parts.iter().find(|part| image(by, part))?))) else { return true };
+            let Some((by, (from, at, _))) = motions.iter().find_map(|by| Some((*by, parts.iter().find(|part| image(by, part))?))) else {
+                return true;
+            };
             let mut put = |by: Mat, from: &[u64], to: &[u64]| {
                 // (one changed since is not its copy moved: that weld's beads are not to be lent)
                 let same = if mirror { as_made(copy) && as_made(source) } else { Arc::ptr_eq(state, &model) };
@@ -819,7 +825,12 @@ fn placed(settings: &WeldSettings, parts: &BTreeMap<&str, &CopiedBody>, by: &Mat
 /// that may hold a part's faces and edges now, and from where it was to there; `by` is for what lies on no part. The face
 /// or edge is found again there by the exact geometry and has no name yet. Where nothing moves, a pick on a part that
 /// `made` does not know stays as it is.
-fn onto<'a>(weld: &mut WeldSettings, made: &dyn Fn(&str) -> Option<(&'a [String], Mat)>, by: &Mat, state: &ModelState) -> std::result::Result<(), String> {
+fn onto<'a>(
+    weld: &mut WeldSettings,
+    made: &dyn Fn(&str) -> Option<(&'a [String], Mat)>,
+    by: &Mat,
+    state: &ModelState,
+) -> std::result::Result<(), String> {
     let stays = *by == solidcraft_doc::IDENTITY;
     for pick in weld.picks.values_mut().flatten() {
         let on = pick.body.clone().or_else(|| pick.from_edges.as_ref()?.part.clone());
@@ -939,7 +950,8 @@ pub(super) fn bring(s: &mut Session, part: &Session, comp: u64, copied: &super::
                 .iter()
                 .map(|(name, source, ..)| {
                     let own = copied.bodies.get(source);
-                    let (same, others): (Vec<_>, Vec<_>) = frames.iter().filter(|(_, _, _, at, _)| at.starts_with(path)).partition(|(_, of, ..)| Some(of) == own);
+                    let (same, others): (Vec<_>, Vec<_>) =
+                        frames.iter().filter(|(_, _, _, at, _)| at.starts_with(path)).partition(|(_, of, ..)| Some(of) == own);
                     (name.as_str(), same.into_iter().chain(others).map(|(name, ..)| name.clone()).collect())
                 })
                 .collect();
@@ -986,6 +998,12 @@ pub(super) fn bring(s: &mut Session, part: &Session, comp: u64, copied: &super::
             doc.welds.push(record);
             if nth == 0 {
                 doc.weld_bodies.extend(beads.iter().map(|(feature, touched)| WeldBody { weld: id, feature: *feature, touched: touched.clone() }));
+                // the weld-on part it holds
+                for (of, _) in part.doc.weld_parts.iter().filter(|(_, held)| held.weld == Some(weld.id)) {
+                    if let Some(held) = copied.components.get(of).and_then(|now| doc.weld_parts.get_mut(now)) {
+                        held.weld = Some(id);
+                    }
+                }
             }
             if !solid && !weld.suppressed {
                 keep_side(s, id, part, weld.id, by);
@@ -1179,7 +1197,12 @@ fn make(
 
 /// weld.create, with the parts kept as placed: a weld moves none, and placing all of them again for
 /// every weld is what made many copies slow.
-fn laid(s: &mut Session, settings: WeldSettings, symbol: Option<solidcraft_feature_weld::symbol_drawing::Weld>, replace: Option<u64>) -> Result<Value> {
+fn laid(
+    s: &mut Session,
+    settings: WeldSettings,
+    symbol: Option<solidcraft_feature_weld::symbol_drawing::Weld>,
+    replace: Option<u64>,
+) -> Result<Value> {
     let before: Arc<Document> = s.doc.clone();
     let made = super::weld::create_parsed(s, settings, symbol, replace, &[]);
     s.refresh_render(&before);

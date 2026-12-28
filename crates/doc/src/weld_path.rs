@@ -27,9 +27,8 @@ pub fn float_path(s: &WeldSettings, state: &ModelState) -> Option<Result<FloatPa
 /// (ISO 2553:2019 4.5.2). False for a weld picked on parts, or a path that is not found.
 pub fn float_closes(s: &WeldSettings, state: &ModelState) -> bool {
     let Some(Ok(path)) = float_path(s, state) else { return false };
-    let closes = |one: &Vec<solidcraft_kernel::PathSeg>| {
-        crate::weld_float::exact_path(one).and_then(|one| crate::weld_float::closes(&one)).unwrap_or(false)
-    };
+    let closes =
+        |one: &Vec<solidcraft_kernel::PathSeg>| crate::weld_float::exact_path(one).and_then(|one| crate::weld_float::closes(&one)).unwrap_or(false);
     !path.paths.is_empty() && path.paths.iter().all(closes)
 }
 
@@ -138,10 +137,9 @@ impl Drawn {
         let solved = state.sketch(sketch);
         let (ends, flat) = match pick {
             PathPick::Contour(index) => (None, solved.and_then(|ss| ss.profiles.get(*index)).map(|p| p.region.outer.segs.clone())),
-            PathPick::Curve(id) => (
-                solved.and_then(|ss| curve_ends(ss, id)),
-                solved.and_then(|ss| ss.sketch.curve_index(id).map(|curve| ss.sketch.segs(curve))),
-            ),
+            PathPick::Curve(id) => {
+                (solved.and_then(|ss| curve_ends(ss, id)), solved.and_then(|ss| ss.sketch.curve_index(id).map(|curve| ss.sketch.segs(curve))))
+            }
         };
         Self { sketch, ends, flat: flat.unwrap_or_default() }
     }
@@ -324,8 +322,7 @@ pub fn same_float_path(s: &WeldSettings, was: &ModelState, now: &ModelState) -> 
     if on_sketches(s, was).picks != on_sketches(s, now).picks {
         return false;
     }
-    crate::weld_follow::same_planes(s, was, now)
-        && (s.path.is_none() || float_path(s, was).map(Result::ok) == float_path(s, now).map(Result::ok))
+    crate::weld_follow::same_planes(s, was, now) && (s.path.is_none() || float_path(s, was).map(Result::ok) == float_path(s, now).map(Result::ok))
 }
 
 /// Builds the floating weld `s` along its sketch path on `state`

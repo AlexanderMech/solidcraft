@@ -170,7 +170,8 @@ pub(super) fn ends(sink: &mut FieldsSink<'_>, state: &mut WeldPanelState) {
         let target = format!("dialog:action:{box_id}");
         sink(vec![Field::accessory(box_id, Accessory::GeometryPick(&pick, &mut outcome)).target(&target)]);
         if filled {
-            let help = "The length between it and the weld, along the path. Below 0 the weld goes past it. (Extrude's To offset is the other way round.)";
+            let help =
+                "The length between it and the weld, along the path. Below 0 the weld goes past it. (Extrude's To offset is the other way round.)";
             sink(vec![
                 Field::hint(line_id, "Left unwelded between it and the weld:"),
                 Field::text(offset_id, &offset_label, &mut end.offset, "0").with_help(help),

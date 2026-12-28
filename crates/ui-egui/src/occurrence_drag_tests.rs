@@ -231,9 +231,7 @@ fn a_drag_runs_on_the_design_once_the_beads_are_ready_w588() {
 #[test]
 fn a_drag_reads_no_plug_s_hole_per_frame_w661() {
     let (mut h, _, _) = two_parts();
-    let plate = |name: &str, z: f64| {
-        json!({"length": 40, "width": 40, "height": 8, "corner": [200, 200, z], "operation": "new", "body_name": name})
-    };
+    let plate = |name: &str, z: f64| json!({"length": 40, "width": 40, "height": 8, "corner": [200, 200, z], "operation": "new", "body_name": name});
     run(&mut h, "solid.box", plate("Plate", 0.0));
     run(&mut h, "solid.hole", json!({"position": [220, 220, 8], "direction": [0, 0, -1], "diameter": 12, "targets": ["Plate"]}));
     run(&mut h, "solid.box", plate("Under", -8.0));

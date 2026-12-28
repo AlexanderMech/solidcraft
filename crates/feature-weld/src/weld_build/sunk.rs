@@ -16,9 +16,7 @@
 
 use solidcraft_geom::PlaneGeom as _;
 use solidcraft_kernel::api::{Plane, Vec3};
-use solidcraft_kernel::{
-    Body, BoolOp, FaceSurface, PointClass, affine, boolean, face_surface, half_space, levels_along_direction, transform_matrix,
-};
+use solidcraft_kernel::{Body, BoolOp, FaceSurface, PointClass, affine, boolean, face_surface, half_space, levels_along_direction, transform_matrix};
 
 use super::{
     Asking, BuiltWeld, GAP_SLACK, NO_FAR_CORNER, OFF_JOINT, Picked, TOUCH, WeldBuildRefusal, WeldNotice, arr, beside, boxes_beyond, build_touching,

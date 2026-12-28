@@ -569,6 +569,8 @@ impl Foot {
             return None;
         }
         let Ring { centre, n, y, radius, .. } = self.ring;
+        // (the run and the slits are measured from the ring's own y)
+        let y = if self.full() && self.slits.is_empty() { super::round_from(body, wall.1, n).unwrap_or(y) } else { y };
         let round = Round { centre, n, y, radius, up: 2.0 * TOUCH };
         let faces = [vec![(floor, flat.1)], skins.into_iter().map(|f| (body, f)).collect()];
         Some(if self.full() { round.rows(&self.slits, &faces, placement) } else { round.along(self.run, &faces, placement) })
@@ -599,12 +601,7 @@ impl Round {
 
     /// The tacks of `placement` along the open arc `run`: one row, but a row each where a skin is in pieces
     /// (a half shell cut over its cylinder's seam), so that each tack has the faces of its own place.
-    fn along<'a>(
-        &self,
-        run: [f64; 2],
-        faces: &[Vec<(&'a Body, usize)>; 2],
-        placement: &TackPlacement,
-    ) -> std::result::Result<Laid<'a>, TackRefusal> {
+    fn along<'a>(&self, run: [f64; 2], faces: &[Vec<(&'a Body, usize)>; 2], placement: &TackPlacement) -> std::result::Result<Laid<'a>, TackRefusal> {
         let whole = self.row(run, faces);
         if matches!(placement, TackPlacement::Points { .. }) || faces.iter().all(|own| own.len() == 1) {
             return Ok((vec![whole], Vec::new()));

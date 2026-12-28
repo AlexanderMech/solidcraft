@@ -354,7 +354,9 @@ fn number(value: f64) -> String {
 /// What `side` of a symbol says, each thing with its name; `""` where it says none.
 fn words(side: &WeldSide) -> [(&'static str, String); 8] {
     let value = |v: Option<f64>| v.map(number).unwrap_or_default();
-    let size = side.size.map(|size| size.parts().into_iter().filter(|(_, v)| *v > 0.0).map(|(letter, v)| format!("{letter}{}", number(v))).collect::<Vec<_>>().join(" "));
+    let size = side.size.map(|size| {
+        size.parts().into_iter().filter(|(_, v)| *v > 0.0).map(|(letter, v)| format!("{letter}{}", number(v))).collect::<Vec<_>>().join(" ")
+    });
     let contour = side.contour.map_or("", |contour| match contour {
         Contour::Flush => "flat",
         Contour::Convex => "convex",
@@ -386,7 +388,8 @@ fn differences(built: &Weld, now: &Weld) -> Vec<String> {
     for (name, was, now) in [("arrow side", &built.arrow_side, &now.arrow_side), ("other side", &built.other_side, &now.other_side)] {
         let (was, now) = (was.as_ref().map(words), now.as_ref().map(words));
         for n in 0..8 {
-            let of = |words: &Option<[(&'static str, String); 8]>| words.as_ref().and_then(|w| w.get(n)).map(|(_, text)| text.clone()).unwrap_or_default();
+            let of =
+                |words: &Option<[(&'static str, String); 8]>| words.as_ref().and_then(|w| w.get(n)).map(|(_, text)| text.clone()).unwrap_or_default();
             let Some((what, _)) = was.as_ref().or(now.as_ref()).and_then(|w| w.get(n)) else { continue };
             // (a side with no sign says nothing else)
             if n > 0 && now.is_none() {

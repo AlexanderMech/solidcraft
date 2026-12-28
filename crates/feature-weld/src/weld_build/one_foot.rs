@@ -25,9 +25,10 @@ use super::edge_stack::{not_picked, not_picked_long};
 use super::meant::covered;
 use super::{
     BuiltWeld, GAP_SLACK, NEIGHBOUR_REACH, NO_BEAD_ON, Picked, Result, TOUCH, WeldBuildRefusal, WeldNotice, apart_legs, arr, bends, bends_for_face,
-    beside, box_beyond, build_as_set, direct, distance_within, dot, end_shapes, face_fit, far_pick, fillet_apart_along, fillet_faces, fillet_joints, fillet_leg_at, fillet_passes,
-    fillet_size, fillet_told, foot_off, holds, in_plain_words, joint_faces, kept, larger_than_parts, level, meant, one_face, openings, out_of_parts, picked,
-    picked_as_saved, run_length, side_foot, stand_apart, standing_first, to_segment, unread_picks, vadd, vscale, vsub,
+    beside, box_beyond, build_as_set, direct, distance_within, dot, end_shapes, face_fit, far_pick, fillet_apart_along, fillet_faces, fillet_joints,
+    fillet_leg_at, fillet_passes, fillet_size, fillet_told, foot_off, holds, in_plain_words, joint_faces, kept, larger_than_parts, level, meant,
+    one_face, openings, out_of_parts, picked, picked_as_saved, run_length, side_foot, stand_apart, standing_first, to_segment, unread_picks, vadd,
+    vscale, vsub,
 };
 use crate::weld::{WeldPick, WeldSettings};
 use crate::weld_fillet::{FilletFace, FilletNotice, FilletPick};
@@ -86,13 +87,7 @@ pub fn clicked_lengths(s: &WeldSettings, parts: &[(&str, &Body)]) -> Vec<Option<
 /// cut since. `None`: all of them.
 /// shortcut: one over a single opening that is joined and then drawn longer keeps the piece clicked; upgrade when a click is saved
 /// anew as its part changes.
-pub(super) fn own_run(
-    foot: &[Path],
-    q: [f64; 3],
-    long: f64,
-    gone: bool,
-    open: &dyn Fn(Path) -> bool,
-) -> Option<std::ops::RangeInclusive<usize>> {
+pub(super) fn own_run(foot: &[Path], q: [f64; 3], long: f64, gone: bool, open: &dyn Fn(Path) -> bool) -> Option<std::ops::RangeInclusive<usize>> {
     let near = (0..foot.len()).min_by(|&x, &y| to_segment(q, foot[x]).total_cmp(&to_segment(q, foot[y])))?;
     let (mut from, mut to, mut widest) = (near, near, 0.0_f64);
     let span = |from: usize, to: usize| run_length([foot[from][0], foot[to][1]]);

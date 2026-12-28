@@ -499,7 +499,11 @@ pub(super) fn paint(ui: &Ui, rect: Rect, state: &WeldPanelState, t: &Tokens) -> 
         crate::ui_kit::icons::paint_icon(ui.painter(), icon, state.weld_type.info().icon, 0.4);
         let hint = if !standard_told(state).is_empty() {
             "ui.weld.symbol.not_in_standard"
-        } else if state.weld_type == WeldType::Butt { "ui.weld.symbol.shape_unavailable" } else { "ui.weld.symbol.type_unavailable" };
+        } else if state.weld_type == WeldType::Butt {
+            "ui.weld.symbol.shape_unavailable"
+        } else {
+            "ui.weld.symbol.type_unavailable"
+        };
         let text = ui.painter().layout(tr(hint).into(), FontId::proportional(t.font_body), t.form_dim, (rect.width() - t.space_24 * 3.).max(0.));
         ui.painter().galley(egui::pos2(icon.right() + t.space_8, rect.center().y - text.size().y / 2.), text, t.form_dim);
         return false;

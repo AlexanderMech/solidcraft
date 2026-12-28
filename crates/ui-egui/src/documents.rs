@@ -3545,8 +3545,7 @@ pub(crate) fn slot_pending(app: &SolveApp, slot: &DocSlot) -> bool {
     kept || slot.jobs.is_busy() || slot.work.dialog.as_ref().is_some_and(crate::weld_wait::ok_held)
 }
 
-const WAITING_CLOSE_ERROR: &str =
-    "something the user asked for in the design is not done yet (it is computed, or waits for a weld): call document.close again, or pass discard: true to drop it";
+const WAITING_CLOSE_ERROR: &str = "something the user asked for in the design is not done yet (it is computed, or waits for a weld): call document.close again, or pass discard: true to drop it";
 
 fn dirty_close_error(read_only: bool) -> String {
     if read_only {

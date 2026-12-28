@@ -345,13 +345,8 @@ fn seam_laid(sink: &mut FieldsSink<'_>, state: &mut WeldPanelState) {
     render(sink, [Field::choice("seam_row", tr!("ui.weld.seam_row"), &mut state.seam_row, &ways)]);
     if state.seam_row == 1 {
         let unit = if state.unit.0 == "mm" { tr!("ui.weld.mm").to_owned() } else { state.unit.0.clone() };
-        let pitch = Accessory::Dimension {
-            label: Some(tr!("ui.weld.seam_pitch")),
-            value: &mut state.seam_pitch,
-            placeholder: "",
-            unit: &unit,
-            focus: false,
-        };
+        let pitch =
+            Accessory::Dimension { label: Some(tr!("ui.weld.seam_pitch")), value: &mut state.seam_pitch, placeholder: "", unit: &unit, focus: false };
         render(sink, [Field::accessory("seam_pitch", pitch).with_help(tr!("ui.weld.seam_pitch.help"))]);
     }
 }

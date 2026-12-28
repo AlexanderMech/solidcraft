@@ -29,7 +29,7 @@ pub type WeldTouches = Arc<Mutex<BTreeMap<u64, BTreeSet<String>>>>;
 impl Document {
     /// The parts weld `record` ties, by body name: those its picks name and those its beads touch.
     /// A suppressed weld builds nothing and ties nothing.
-    fn weld_parts(&self, record: &WeldRecord) -> BTreeSet<String> {
+    pub fn weld_parts(&self, record: &WeldRecord) -> BTreeSet<String> {
         if record.suppressed {
             return BTreeSet::new();
         }
@@ -104,11 +104,8 @@ impl Document {
         let mut next = u64::MAX;
         let mut out = Vec::new();
         for weld in &self.welds {
-            let paths: BTreeSet<&Vec<u64>> = self
-                .weld_parts(weld)
-                .iter()
-                .filter_map(|b| placed.get(b).filter(|path| !path.is_empty() || !copies.contains(b.as_str())))
-                .collect();
+            let paths: BTreeSet<&Vec<u64>> =
+                self.weld_parts(weld).iter().filter_map(|b| placed.get(b).filter(|path| !path.is_empty() || !copies.contains(b.as_str()))).collect();
             let mut each = paths.into_iter().map(&side);
             let Some((a, a_inside, a_world)) = each.next() else { continue };
             let Some(from_a) = mat_inverse(&a_world) else { continue };

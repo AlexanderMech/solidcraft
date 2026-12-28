@@ -496,7 +496,8 @@ fn tail(sink: &mut FieldsSink<'_>, state: &mut WeldPanelState) {
     render(
         sink,
         [
-            Field::text("symbol_filler", "Filler", &mut state.filler, "e.g. ISO 14341-A G 3Si1"),
+            // (a group of ISO 9606-1 Table 3 behind it is compared with the welder's certificate, [`covers_filler`] in feature-weld)
+            Field::text("symbol_filler", "Filler", &mut state.filler, "e.g. ISO 14341-A G 3Si1, or ER70S-6 FM1 with its filler group"),
             Field::text("symbol_wps", "WPS", &mut state.wps, ""),
             Field::text("symbol_note", "Note", &mut state.tail_text, ""),
         ],
@@ -587,11 +588,8 @@ fn own_value(
 /// What the symbol says on one side whatever the weld is: its sign, then each value that sign takes.
 pub(in crate::weld_panel) fn symbol_only_side(host: &mut impl ToolBody, state: &mut WeldPanelState, other: bool) {
     let built = symbol::as_built(state).ok();
-    let (key, title) = if other {
-        ("symbol_only_other", tr!("ui.weld.symbol_only.other"))
-    } else {
-        ("symbol_only_arrow", tr!("ui.weld.symbol_only.arrow"))
-    };
+    let (key, title) =
+        if other { ("symbol_only_other", tr!("ui.weld.symbol_only.other")) } else { ("symbol_only_arrow", tr!("ui.weld.symbol_only.arrow")) };
     let Ok(convention) = symbol::convention(state) else { return };
     let standard = convention.standard();
     let name = |what: &str| format!("{key}_{what}");
@@ -683,13 +681,8 @@ pub(in crate::weld_panel) fn symbol_only_side(host: &mut impl ToolBody, state: &
                 by_hand(state, other).angle_deg = typed;
             }
         }
-        const CONTOURS: [Option<weld::Contour>; 5] = [
-            None,
-            Some(weld::Contour::Flush),
-            Some(weld::Contour::Convex),
-            Some(weld::Contour::Concave),
-            Some(weld::Contour::ToesBlended),
-        ];
+        const CONTOURS: [Option<weld::Contour>; 5] =
+            [None, Some(weld::Contour::Flush), Some(weld::Contour::Convex), Some(weld::Contour::Concave), Some(weld::Contour::ToesBlended)];
         let names = [
             tr!("ui.weld.symbol_only.as_built"),
             tr!("ui.weld.symbol_only.none"),

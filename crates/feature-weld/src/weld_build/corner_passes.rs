@@ -6,8 +6,8 @@ use cad_values::{Plane, Region2, Vec2, Vec3};
 use solidcraft_kernel::{Body, BoolOp, affine, extrude_planar_regions, plane_section_regions};
 
 use super::{
-    End, INSIDE_SHARE, OFF_JOINT, PassJoint, Result, TOUCH, WeldNotice, boxes_beyond, boxes_cross, crossings_joined, end_shapes, fillet_faces, fillet_joints,
-    fillet_size, joint_faces, keep_of_bead, out_of_parts, passes_at, picked, quick_fillet, row_of,
+    End, INSIDE_SHARE, OFF_JOINT, PassJoint, Result, TOUCH, WeldNotice, boxes_beyond, boxes_cross, crossings_joined, end_shapes, fillet_faces,
+    fillet_joints, fillet_size, joint_faces, keep_of_bead, out_of_parts, passes_at, picked, quick_fillet, row_of,
 };
 use crate::weld::WeldSettings;
 use crate::weld_passes::Section;

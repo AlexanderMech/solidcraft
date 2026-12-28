@@ -148,7 +148,8 @@ pub(crate) fn corner_on_cone(
     let none = || KernelError::Failed("a corner on a cone's own axis".to_owned());
     let refused = |e: ProfileRefused| KernelError::Failed(e.to_string());
     let on: Vec3 = p.into();
-    let (Some(way), Some(out), Some(turn), Some(dir)) = (wall.way(on), wall.out(on), wall.corner(on, before, after), wall.sets_off(on, before)) else {
+    let (Some(way), Some(out), Some(turn), Some(dir)) = (wall.way(on), wall.out(on), wall.corner(on, before, after), wall.sets_off(on, before))
+    else {
         return Err(none());
     };
     if turn.abs() < 1e-6 {

@@ -88,11 +88,8 @@ pub(super) fn rows(sink: &mut FieldsSink<'_>, state: &mut WeldPanelState, sides:
         if rows.is_empty() {
             continue;
         }
-        let (key, title) = if other && sides.len() > 1 {
-            ("pieces_other_title", tr!("ui.weld.pieces.other_side"))
-        } else {
-            ("pieces_title", tr!("ui.weld.pieces"))
-        };
+        let (key, title) =
+            if other && sides.len() > 1 { ("pieces_other_title", tr!("ui.weld.pieces.other_side")) } else { ("pieces_title", tr!("ui.weld.pieces")) };
         render(sink, [Field::content(key, Content::Heading(title))]);
         for (number, label) in rows {
             let was = !state.piece_off.contains(&(other, number));

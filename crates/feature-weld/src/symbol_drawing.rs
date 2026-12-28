@@ -1191,7 +1191,8 @@ impl Weld {
                         }
                     };
                     let (left, right) = (middle - half, middle + half);
-                    let outline = vec![line(left, foot, left, top), line(left, top, right, top), line(right, top, right, foot), line(right, foot, left, foot)];
+                    let outline =
+                        vec![line(left, foot, left, top), line(left, top, right, top), line(right, top, right, foot), line(right, foot, left, foot)];
                     stroke(&mut drawing.items, outline, true, d);
                 }
                 let signs = if kind != Kind::Edge || standard.edge_closed { own.signs } else { open_edge };
@@ -1285,7 +1286,14 @@ impl Weld {
                 }
                 for (value, role, high, x_at, y_at, unit) in [
                     (inside, role, GAP_HIGH * h, x + w * opening(s.kind), high_at, ""),
-                    (s.angle_deg.filter(|_| !own.gap_outside), TextRole::Angle(side), ANGLE_HIGH * h, x + w / 2.0, beyond + (0.5 * ANGLE_HIGH + 0.2) * h, "°"),
+                    (
+                        s.angle_deg.filter(|_| !own.gap_outside),
+                        TextRole::Angle(side),
+                        ANGLE_HIGH * h,
+                        x + w / 2.0,
+                        beyond + (0.5 * ANGLE_HIGH + 0.2) * h,
+                        "°",
+                    ),
                 ] {
                     let Some(value) = value else { continue };
                     let text = format!("{}{unit}", format_number(value)?.0);

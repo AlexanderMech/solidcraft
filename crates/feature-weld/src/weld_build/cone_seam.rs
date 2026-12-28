@@ -181,8 +181,7 @@ fn read(s: &WeldSettings, parts: &[(&str, &Body)]) -> std::result::Result<ConeSe
     let own: Vec<Picked> = line.iter().filter(|p| p.part == lead.part).copied().collect();
     let (click, w, zone) = (Vec3::from(lead.at.ok_or(None)?), size(s, "w").map_err(Some)?, zone_tolerance().map_err(|_| None)?);
     let body = parts.get(lead.part).ok_or(None)?.1;
-    let (face, Wall { taper: on, reach: [low, high], .. }) =
-        cones.into_iter().find_map(|f| Some((f, wall(body, f, zone)?))).ok_or(Some(CUT))?;
+    let (face, Wall { taper: on, reach: [low, high], .. }) = cones.into_iter().find_map(|f| Some((f, wall(body, f, zone)?))).ok_or(Some(CUT))?;
     if own.len() > 1 && own.iter().any(|p| p.edge || p.index != lead.index) {
         return Err(Some(ONE_FACE));
     }
@@ -221,14 +220,7 @@ fn read(s: &WeldSettings, parts: &[(&str, &Body)]) -> std::result::Result<ConeSe
             Some((taper, [at - low, high - at], round))
         };
         let (a, b) = (read(near.face, near.distance)?, read(far.face, far.distance)?);
-        Some(Sheet {
-            part,
-            faces: [near.face, far.face],
-            walls: [a.0, b.0],
-            at: [near.distance, far.distance],
-            reach: [a.1, b.1],
-            round: [a.2, b.2],
-        })
+        Some(Sheet { part, faces: [near.face, far.face], walls: [a.0, b.0], at: [near.distance, far.distance], reach: [a.1, b.1], round: [a.2, b.2] })
     };
     let mut sheets: Vec<Sheet> = order.iter().filter_map(cone).collect();
     sheets.sort_by(|a, b| a.at[0].total_cmp(&b.at[0]));

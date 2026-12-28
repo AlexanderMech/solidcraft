@@ -3,10 +3,7 @@
 //! its own. Here each is built as if it were picked alone, and the beads are put together; the caller cuts
 //! them at the parts and joins those that cross.
 
-use super::{
-    BuiltWeld, MOST_JOINTS_ALONE, Picked, Result, TOUCH, WeldBuildRefusal, WeldNotice, arr, as_face_picks, boxes_beyond, build_any, corners, cross,
-    distance_within, dot, fillet_joints, gapped, in_plain_words, joint_faces, joint_picks, other_kinds, picked, vunit,
-};
+use super::{BuiltWeld, MOST_JOINTS_ALONE, Picked, Result, TOUCH, WeldBuildRefusal, WeldNotice, arr, as_face_picks, boxes_beyond, build_any, corners, cross, distance_within, fillet_joints, gapped, in_plain_words, joint_faces, joint_picks, openings, other_kinds, picked, vunit};
 use crate::weld::{WeldPick, WeldSettings};
 use crate::weld_fillet::{FilletPick, FilletRefusal};
 use crate::weld_joints::DEFAULT_REACH_MM;

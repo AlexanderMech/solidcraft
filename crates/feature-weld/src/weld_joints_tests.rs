@@ -99,6 +99,68 @@ fn an_overlap_is_found_as_deep_as_asked_and_a_gap_keeps_its_reach_w525() {
     assert!(find_sunk_joints([&base, &standing(8.0)], DEFAULT_REACH_MM, 8.5).unwrap().is_empty());
 }
 
+/// W673: a bar 20 wide and 10 thick, leaning 45 degrees and cut square, sunk until its heel is level with the base: the foot
+/// edge of each side is 10 long and climbs 10 sin 45 = 7.071 along it. It is the side's joint, no riser of a notch.
+#[test]
+fn a_leaning_bar_cut_square_keeps_the_joints_of_its_sides_w673() {
+    let deep = 50.0_f64.sqrt();
+    let base = cuboid([-40.0, -40.0, -20.0], [40.0, 40.0, 0.0]);
+    let upright = cuboid([-10.0, 0.0, -deep], [10.0, 10.0, 60.0]);
+    let m = affine::rotation([0.0, 0.0, -deep], [1.0, 0.0, 0.0], 45f64.to_radians()).unwrap();
+    let bar = transform_matrix(&upright, m).unwrap();
+    let joints = find_sunk_joints([&base, &bar], DEFAULT_REACH_MM, 7.5).unwrap();
+    let side = |j: &&FoundJoint| (j.path[0][0] - j.path[1][0]).abs() < 1e-6 && j.path[0][0].abs() > 9.0;
+    let sides: Vec<&FoundJoint> = joints.iter().filter(side).collect();
+    assert_eq!(sides.len(), 2, "{joints:?}");
+    for j in sides {
+        close(length(j), 10.0);
+        close(j.gap[0].min(j.gap[1]), -deep);
+        close(j.gap[0].max(j.gap[1]), 0.0);
+    }
+}
+
+/// The inside corners along the two sides of a part that face along `axis`, `off` from the middle.
+fn along_sides(joints: &[FoundJoint], axis: usize, off: f64) -> Vec<&FoundJoint> {
+    let on = |p: &[f64; 3], at: f64| (p[axis] - at).abs() < 1e-6;
+    joints.iter().filter(|j| j.kind == JointKind::InsideCorner && [-off, off].iter().any(|&at| j.path.iter().all(|p| on(p, at)))).collect()
+}
+
+/// W886: a bar 20 wide, 10 thick and 40 long, cut square, lying 20 degrees off the base with its heel 12 under it. Its end
+/// tops at 10 cos 20 - 12 = -2.603, under the base's face, so the bar comes out between its upper side and its underside: 10 /
+/// tan 20 = 27.475 along the bar, the underside 10 cos 20 = 9.397 deep at the one end. One joint a side, no second one along the end.
+#[test]
+fn a_bar_lying_nearly_flat_and_sunk_at_its_heel_has_one_joint_a_side_w886() {
+    let base = cuboid([-40.0, -60.0, -20.0], [40.0, 40.0, 0.0]);
+    let upright = cuboid([-10.0, 0.0, -12.0], [10.0, 10.0, 28.0]);
+    let m = affine::rotation([0.0, 0.0, -12.0], [1.0, 0.0, 0.0], 70f64.to_radians()).unwrap();
+    let bar = transform_matrix(&upright, m).unwrap();
+    let joints = find_sunk_joints([&base, &bar], DEFAULT_REACH_MM, 12.5).unwrap();
+    let sides = along_sides(&joints, 0, 10.0);
+    assert_eq!(sides.len(), 2, "{joints:?}");
+    for j in sides {
+        assert!((length(j) - 27.4748).abs() < 1e-3, "{j:?}");
+        assert!((j.gap[0].min(j.gap[1]) + 9.3969).abs() < 1e-3 && j.gap[0].max(j.gap[1]).abs() < 1e-3, "{j:?}");
+    }
+}
+
+/// W886: a web 60 long and sunk 6, its corner cut off 5 x 5 below: the cut ends 1 under the face, so the web comes out of it
+/// along all its 60. One joint a side, 6 deep, none along the cut.
+#[test]
+fn a_corner_cut_off_under_the_face_shortens_no_joint_w886() {
+    let base = cuboid([-40.0, -40.0, -20.0], [100.0, 40.0, 0.0]);
+    let square = cuboid([0.0, -4.0, -6.0], [60.0, 4.0, 40.0]);
+    let cutter = cuboid([-20.0, -10.0, -21.0], [0.0, 10.0, 19.0]);
+    let m = affine::rotation([0.0, 0.0, -1.0], [0.0, 1.0, 0.0], (-45f64).to_radians()).unwrap();
+    let web = boolean(&square, &transform_matrix(&cutter, m).unwrap(), BoolOp::Cut).unwrap().unwrap();
+    let joints = find_sunk_joints([&base, &web], DEFAULT_REACH_MM, 6.5).unwrap();
+    let sides = along_sides(&joints, 1, 4.0);
+    assert_eq!(sides.len(), 2, "{joints:?}");
+    for j in sides {
+        assert!((length(j) - 60.0).abs() < 1e-3, "{j:?}");
+        j.gap.iter().for_each(|&g| assert!((g + 6.0).abs() < 1e-3, "{j:?}"));
+    }
+}
+
 #[test]
 fn a_lap_joint_has_two_inside_corners_and_two_flush_sides() {
     let lower = cuboid([0.0, 0.0, 0.0], [60.0, 40.0, 3.0]);

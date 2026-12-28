@@ -119,6 +119,13 @@ fn past_the_silent_band_two_halves_lie_on_the_grown_legs_w505() {
     let (got, want) = (w.body.volume_at(1e-9).unwrap(), 1434.555996);
     assert!((got - want).abs() <= 1e-6 * want, "{got} against {want}");
     assert!(matches!(w.notices.as_slice(), [FilletNotice::Gap { .. }]), "{:?}", w.notices);
+    // the half leaves the plate at 135 - 2 atan(1 / (2 root 2)) = 96.058 degrees, under level C's 100 (W536)
+    assert!(
+        matches!(w.crown.as_slice(), [(0, CrownNotice::ToeAngleUnderStandard { joint: 1, degrees, least, half: Some(2), .. })]
+            if (degrees - 96.058).abs() < 1e-2 && *least == 100.0),
+        "{:?}",
+        w.crown
+    );
 }
 
 /// B14-14: a gap at the limit (ISO 5817 level D, 1 + 0.3 a = 2.27), read a hair past it, was refused with
@@ -130,6 +137,113 @@ fn a_gap_at_the_standard_s_limit_builds() {
     check(&weld(&p, &joint(&p, DEFAULT_REACH_MM), &iso()).unwrap(), 6.0 + d + 0.005, "at the limit");
     let p = parts(d + 0.02, 40.0);
     assert!(matches!(weld(&p, &joint(&p, DEFAULT_REACH_MM), &iso()), Err(FilletRefusal::GapPastStandard { .. })));
+}
+
+/// W537 (AlexanderMech, 22 Dec 2026): the plate tilted 6 degrees along its joints, 0 to 40 sin 6 = 4.18 mm off its base:
+/// both beads, by both joints in one weld, stop where the gap reaches ISO's 1 + 0.3 a = 2.2728 and keep their
+/// legs of 6: 18 mm2 along 2.2728 / (sin 6 cos 6) on the base each.
+#[test]
+fn beads_on_both_sides_of_a_tilted_plate_stop_at_the_standard_s_limit_w537() {
+    let tilted = |degrees: f64| {
+        let turn = affine::rotation([0.0, -20.0, 0.0], [1.0, 0.0, 0.0], degrees.to_radians()).unwrap();
+        let [base, plate] = parts(0.0, 40.0);
+        let p = [base, transform_matrix(&plate, turn).unwrap()];
+        let long = |j: &FoundJoint| Vec3::from(j.path[0]).dist(Vec3::from(j.path[1])) > 39.0;
+        let joints: Vec<FoundJoint> =
+            find_joints([&p[0], &p[1]], DEFAULT_REACH_MM).unwrap().into_iter().filter(|j| j.kind == JointKind::InsideCorner && long(j)).collect();
+        assert_eq!(joints.len(), 2, "{joints:?}");
+        (p, joints)
+    };
+    let (sin, cos) = 6.0_f64.to_radians().det_sin_cos();
+    let limit = 1.0 + 0.3 * 6.0 / SQRT_2;
+    let (p, joints) = tilted(6.0);
+    let w = fillet_weld_between_joints([&p[0], &p[1]], &joints, 6.0, &flat(), &iso(), Level::C).unwrap();
+    let (got, want) = (w.body.volume_at(1e-9).unwrap(), 2.0 * 18.0 * limit / (sin * cos));
+    assert!((got - want).abs() < 1e-3, "{got} against {want}");
+    assert!((w.legs - 6.0).abs() < 1e-9, "legs {}", w.legs);
+    let bare = 40.0 - limit / sin;
+    assert!(
+        !w.notices.is_empty()
+            && w.notices.iter().all(|n| matches!(n, FilletNotice::StopsAtLimit { bare: b, kept: true, .. } if (b - bare).abs() < 1e-3)),
+        "{:?}",
+        w.notices
+    );
+    // (legs of 1 would end under the plate where its gap reaches their limit, 1 + 0.3 / root 2 = 1.21)
+    let small = fillet_weld_between([&p[0], &p[1]], &joints[0], 1.0, &flat(), &iso(), Level::C);
+    assert!(matches!(small, Err(FilletRefusal::GapGrowsPast { .. })), "{:?}", small.map(|w| w.legs));
+}
+
+/// W537 (the desk, 24 Dec 2026): a 40 mm post sawn off askew, its foot 0.075 (x + y) mm off the base. The bead along y,
+/// legs 5 at level C, stops where the gap is 1 + 0.3 a = 2.0607. One beside it from x 4 to 20, 0.3 to 1.5 off, past the
+/// 0.5 + 0.2 a = 1.21 let pass, has legs of 6.5 all the same. From x 0 it runs round the corner into the other: both 5, told with the
+/// 6.5, and a quarter cone between, 125 pi / 12 mm3. A stretch is its rise times (1 + 0.075^2) / 0.075 long on the base.
+#[test]
+fn a_joint_beside_one_that_stops_has_the_size_its_own_gap_asks_w537() {
+    let slope = 0.075;
+    let up = affine::directed_unit([-slope, -slope, 1.0]).unwrap();
+    let [x, y] = affine::frame_axes(up, [1.0, 0.0, 0.0]).unwrap();
+    let sawn = Plane { origin: Vec3::from([0.0; 3]), x: Vec3::from(x), y: Vec3::from(y) };
+    let post = half_space(&cuboid([0.0; 3], [40.0, 40.0, 60.0]), &sawn, true).unwrap().0.unwrap();
+    let p = [cuboid([-30.0, -30.0, -5.0], [60.0, 60.0, 0.0]), post];
+    let joints = find_joints([&p[0], &p[1]], DEFAULT_REACH_MM).unwrap();
+    let facing = |k: usize| {
+        let on = |j: &&FoundJoint| j.kind == JointKind::InsideCorner && p[1].face_plane_normal(j.faces[1].face).unwrap().unwrap().value[k] < -0.5;
+        joints.iter().find(on).unwrap().clone()
+    };
+    let front = |from: f64| {
+        let path = [[from, 0.0, slope * from], [20.0, 0.0, slope * 20.0]];
+        FoundJoint { path, gap: [slope * from, slope * 20.0], ..facing(1) }
+    };
+    let limit = 1.0 + 0.3 * 5.0 / SQRT_2;
+    let long = |rise: f64| rise * (1.0 + slope * slope) / slope;
+    for (from, want, held) in [
+        (4.0, 12.5 * long(limit) + 6.5 * 6.5 / 2.0 * long(1.2), false),
+        (0.0, 12.5 * (long(limit) + long(1.5)) + 125.0 * std::f64::consts::PI / 12.0, true),
+    ] {
+        let w = fillet_weld_between_joints([&p[0], &p[1]], &[facing(0), front(from)], 5.0, &flat(), &iso(), Level::C).unwrap();
+        let got = w.body.volume_at(1e-9).unwrap();
+        assert!((got - want).abs() < 1e-2, "from {from}: {got} against {want}, {:?}", w.notices);
+        let grown = w.notices.iter().any(|n| matches!(n, FilletNotice::Gap { legs, .. } if (legs - 6.5).abs() < 1e-6));
+        let told = w.notices.iter().any(|n| matches!(n, FilletNotice::SizeHeld { asked, legs, .. } if (asked - 6.5).abs() < 1e-6 && *legs == 5.0));
+        assert_eq!((grown, told), (!held, held), "from {from}: {:?}", w.notices);
+    }
+}
+
+/// W670: the plate's foot bevelled 45 degrees, rising into it from the edge 0.5 mm off its base on the side welded: 18 mm2
+/// along 40. Looked for square to its side, 0.2 mm in, the foot read as a side cut away at the root, and no bead was laid.
+#[test]
+fn a_plate_with_a_bevelled_foot_is_welded_across_its_gap_w670() {
+    let up = affine::directed_unit([1.0, 0.0, 1.0]).unwrap();
+    let [x, y] = affine::frame_axes(up, [1.0, 0.0, 0.0]).unwrap();
+    let bevel = Plane { origin: Vec3::from([4.0, 0.0, 0.5]), x: Vec3::from(x), y: Vec3::from(y) };
+    let [base, plate] = parts(0.5, 40.0);
+    let p = [base, half_space(&plate, &bevel, true).unwrap().0.unwrap()];
+    check(&weld(&p, &joint(&p, DEFAULT_REACH_MM), &iso()).unwrap(), 6.0, "a bevelled foot");
+}
+
+/// W537: a 20 x 40 post, 1.5 mm up along its front and tilted 2 degrees about it. The front's bead has legs of 6.5, at
+/// 88 degrees and 20 long; the two at its sides keep 5 and stop at 2.0607, (2.0607 - 1.5) / (sin 2 cos 2) = 16.08 along. No corner
+/// is wrapped, the post leans: they touch the front's at one point each, and are one weld all the same.
+#[test]
+fn beads_of_two_sizes_that_only_touch_at_a_corner_are_one_weld_w537() {
+    let t = 2.0_f64.to_radians();
+    let turn = affine::rotation([0.0, 0.0, 1.5], [1.0, 0.0, 0.0], t).unwrap();
+    let post = transform_matrix(&cuboid([0.0, 0.0, 1.5], [20.0, 40.0, 41.5]), turn).unwrap();
+    let p = [cuboid([-30.0, -30.0, -5.0], [60.0, 60.0, 0.0]), post];
+    let found = find_joints([&p[0], &p[1]], DEFAULT_REACH_MM).unwrap();
+    let facing = |k: usize, sense: f64| {
+        let on =
+            |j: &&FoundJoint| j.kind == JointKind::InsideCorner && p[1].face_plane_normal(j.faces[1].face).unwrap().unwrap().value[k] * sense > 0.9;
+        found.iter().find(on).unwrap().clone()
+    };
+    let joints = [facing(1, -1.0), facing(0, -1.0), facing(0, 1.0)];
+    let w = fillet_weld_between_joints([&p[0], &p[1]], &joints, 5.0, &flat(), &iso(), Level::C).unwrap();
+    let (sin, cos) = t.det_sin_cos();
+    let along = (0.3 * 5.0 / SQRT_2 - 0.5) / (sin * cos);
+    let (got, want) = (w.body.volume_at(1e-9).unwrap(), 6.5 * 6.5 / 2.0 * cos * 20.0 + 2.0 * 12.5 * along);
+    assert!((got - want).abs() < 1e-2, "{got} against {want}, {:?}", w.notices);
+    assert!(w.notices.iter().any(|n| matches!(n, FilletNotice::Gap { legs, .. } if (legs - 6.5).abs() < 1e-6)), "{:?}", w.notices);
+    assert!(!w.notices.iter().any(|n| matches!(n, FilletNotice::SizeHeld { .. })), "{:?}", w.notices);
 }
 
 #[test]

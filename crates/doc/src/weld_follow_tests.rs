@@ -258,6 +258,39 @@ fn total(bodies: &[solidcraft_kernel::Body]) -> f64 {
     bodies.iter().map(|b| b.volume_at(1e-9).unwrap()).sum()
 }
 
+/// `features` with feature 3, a Split Face of the face of part `of` at `at` by the origin plane `plane`.
+fn with_split(mut features: Vec<Value>, of: u64, at: [f64; 3], plane: &str) -> std::sync::Arc<ModelState> {
+    let body = part(&evaluated(features.clone()).state(), of).name.clone();
+    features.push(json!({"id": 3, "name": "Split", "type": "split_face", "faces": [at], "body": body, "plane": {"type": "origin", "name": plane}}));
+    evaluated(features).state()
+}
+
+
+/// An edge cut in two with the face beside it is picked on both halves; a spot keeps its place on a sheet that
+/// slides 10 mm with its top split under it, by its own edges (one of them in two pieces), not by the split line.
+#[test]
+fn an_edge_and_a_spot_follow_a_split_face_w535() {
+    let before = evaluated(tee(-4.0, 60.0)).state();
+    let plate = part(&before, 1);
+    let at = [30.0, 5.0, 8.0];
+    let mut pick = face(plate, plate.body.nearest_edge(at.into(), 1e-6).unwrap().unwrap().0, at);
+    (pick.edge, pick.face) = (Some(at), None);
+    let s = WeldSettings { weld_type: "butt".into(), picks: [("groove".to_owned(), vec![pick])].into_iter().collect(), ..WeldSettings::default() };
+    let named = follow_picks(&s, &parts(&before)).unwrap();
+    let split = with_split(tee(-4.0, 60.0), 1, [-15.0, 5.0, 8.0], "XZ");
+    let halves = follow_picks(&named, &parts(&split)).unwrap();
+    let ends: Vec<[f64; 3]> = halves.picks["groove"].iter().map(|p| p.edge.unwrap()).collect();
+    assert!(ends.len() == 2 && ends[0] == at && ends[1][1] < 0.0 && (ends[1][0] - 30.0).abs() < 1e-9, "{ends:?}");
+
+    let before = evaluated(slid(0.0)).state();
+    let (named, spot) = built(&on_top(&before, "spot", &[("d", 5.0)], "point", &[[15.0, -1.0, 2.5]]), &before);
+    let split = with_split(slid(10.0), 2, [25.0, -5.0, 2.5], "XZ");
+    let (moved, there) = built(&saved(named.clone()), &split);
+    let place = &moved.picks["point"][0];
+    assert!(moved.picks["point"].len() == 1 && near(place.face.unwrap(), [25.0, -1.0, 2.5]), "{place:?}");
+    assert_eq!(place.from_edges, named.picks["point"][0].from_edges);
+    assert!((total(&there) - total(&spot)).abs() < 1e-6 * total(&spot), "{} {}", total(&there), total(&spot));
+}
 
 #[test]
 fn a_spot_that_no_longer_fits_names_the_size_that_fits() {
@@ -601,7 +634,7 @@ fn a_spot_on_a_curved_face_keeps_no_edges() {
     let followed = follow_picks(&s, &parts(&st)).unwrap();
     let spot = &followed.picks["point"][0];
     assert!(spot.name.is_some() && near(spot.face.unwrap(), p), "{spot:?}");
-    assert_eq!(spot.from_edges, None);
+    assert!(spot.from_edges.as_ref().is_some_and(|from| from.edges.is_empty() && from.at.is_some()), "{spot:?}");
 }
 
 #[test]

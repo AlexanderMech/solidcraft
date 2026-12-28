@@ -1022,8 +1022,8 @@ fn a_weld_on_the_ends_of_two_bends_at_a_relief_fills_the_corner_as_if_not_cut() 
     };
     let front = bend([1.0, 0.0, 0.0], [9.0, 0.0, 0.0], [60.0, 9.0, 9.0]);
     let side = bend([0.0, 1.0, 0.0], [0.0, 9.0, 0.0], [9.0, 60.0, 9.0]);
-    let walls = union(block([4.14, 0.0, 9.0], [60.0, 4.0, 40.0]), block([0.0, 4.14, 9.0], [4.0, 60.0, 40.0]));
-    let tray = union(union(union(block([9.0, 9.0, 0.0], [60.0, 60.0, 4.0]), front), side), walls);
+    // (no walls: with an open seam over it the corner has that seam's face, W848)
+    let tray = union(union(block([9.0, 9.0, 0.0], [60.0, 60.0, 4.0]), front), side);
     let on_face = |p: [f64; 3]| face("tray", tray.nearest_face(p.into()).unwrap().1, p);
     let k = 9.0 - 7.0 / 2.0_f64.sqrt();
     let want = 2.0 * (9.0_f64.det_powi(3) - 5.0_f64.det_powi(3)) / 3.0;
@@ -1122,6 +1122,1821 @@ fn a_weld_on_the_ends_of_two_bends_at_a_relief_fills_the_corner_as_if_not_cut() 
             }
         }
     }
+}
+
+/// A sheet's bend of inside and outside radius `radii` turning by `turn` out of a sheet towards `along`,
+/// with `base` of that sheet and `wall` of the next, its axis through `at` from `from` to 40 along x (or
+/// y, `side`); `up` points from the sheet to the axis.
+fn bend_to_a_corner(side: bool, at: [f64; 3], [along, up]: [f64; 2], radii: [f64; 2], turn: f64, [base, wall]: [f64; 2], from: f64) -> Body {
+    use solidcraft_kernel::api::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
+    let on = |r: f64, far: f64| Vec2::new(-r * turn.det_cos() + far * turn.det_sin(), -r * turn.det_sin() - far * turn.det_cos());
+    let foot = |r: f64, far: f64| Vec2::new(-r, far);
+    let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
+    let arc = |radius: f64, start: f64, sweep: f64| Seg2::Arc { center: Vec2::new(0.0, 0.0), radius, start, sweep };
+    let [r, big] = radii;
+    let mut segs = vec![arc(big, std::f64::consts::PI, turn)];
+    if wall > 0.0 {
+        segs.extend([line(on(big, 0.0), on(big, wall)), line(on(big, wall), on(r, wall)), line(on(r, wall), on(r, 0.0))]);
+    } else {
+        segs.push(line(on(big, 0.0), on(r, 0.0)));
+    }
+    segs.push(arc(r, std::f64::consts::PI + turn, -turn));
+    if base > 0.0 {
+        segs.extend([line(foot(r, 0.0), foot(r, base)), line(foot(r, base), foot(big, base)), line(foot(big, base), foot(big, 0.0))]);
+    } else {
+        segs.push(line(foot(r, 0.0), foot(big, 0.0)));
+    }
+    let y = if side { Vec3::new(along, 0.0, 0.0) } else { Vec3::new(0.0, along, 0.0) };
+    let frame = Plane { origin: at.into(), x: Vec3::new(0.0, 0.0, up), y };
+    // (the plane's normal: along y for a side, against x for a front, turned round by either sign)
+    let (start, end) = if side == (along * up > 0.0) { (from, 40.0) } else { (-40.0, -from) };
+    solidcraft_kernel::extrude_planar_regions(&frame, &[Region2 { outer: Loop2 { segs }, holes: Vec::new() }], start, end).unwrap()
+}
+
+/// W112, B2-8, B2-9, B2-10: a box's corner whose walls lean or whose bends differ, the relief ending at
+/// both bends, is filled to where the bends end. Sheet 2, bends 2 inside and 4 outside: each bend's metal
+/// carried to the mitre is 2 (1 - cos A) (4³ - 2³) / 3, 18.67 mm3 at 60 degrees and 56 at 120 (a square
+/// corner's 37.33 stood up inside the first, a post of 11.67 in the second). Bends of 2 and 4 inside:
+/// 79.78 mm3 (both sections carried across, integrated on a grid), where an 8 mm3 post stood. A face 0.5
+/// high goes over bends alike (67.83 at 120 degrees) and over others (90.89: over each bend the same bow up to
+/// their crease, out to nothing at the walls, the metal under both).
+/// (No walls: with an open seam over it the corner has that seam's face, W962i. At 60 degrees that is 11.61 mm3, 10.61 under a straight
+/// face from sheet edge to sheet edge and 1.01 more under the flat inside, on a grid.)
+#[test]
+fn a_corner_between_leaning_or_unlike_bends_is_filled_as_if_not_cut_w354() {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let base = block([0.0, 0.0, 0.0], [40.0, 40.0, 2.0]);
+    let (sixty, past) = (TAU / 6.0, TAU / 3.0);
+    for (what, turn, other, convex, want) in [
+        ("60 degrees", sixty, 2.0, None, 18.6667),
+        ("60 degrees under a seam", sixty, 2.0, None, 11.61),
+        ("120 degrees", past, 2.0, None, 56.0),
+        ("120 degrees, convex", past, 2.0, Some(0.5), 67.835),
+        ("bends of 2 and 4", TAU / 4.0, 4.0, None, 79.784),
+        ("bends of 2 and 4, convex", TAU / 4.0, 4.0, Some(0.5), 90.89),
+    ] {
+        let wall = if what.ends_with("seam") { 1.0 } else { 0.0 };
+        let front = bend_to_a_corner(false, [0.0, 0.0, 4.0], [1.0, 1.0], [2.0, 4.0], turn, [0.0, wall], 0.0);
+        let side = bend_to_a_corner(true, [0.0, 0.0, other + 2.0], [1.0, 1.0], [other, other + 2.0], turn, [0.0, wall], 0.0);
+        let tray = op(&op(&base, &front, BoolOp::Union), &side, BoolOp::Union);
+        // the middle of a bend's end: half its turn round, half through the sheet
+        let mid = |r: f64| (-(r + 1.0) * (turn / 2.0).det_sin(), r + 2.0 - (r + 1.0) * (turn / 2.0).det_cos());
+        let ((y, z), (x, h)) = (mid(2.0), mid(other));
+        let on = |p: [f64; 3]| face("tray", tray.nearest_face(p.into()).unwrap().1, p);
+        let line = vec![on([0.0, y, z]), on([x, 0.0, h])];
+        let size: &[(&str, f64)] = &[("z", 2.0), ("h", 0.5)];
+        let s = saved("fillet", size, vec![("line", line)], |s| s.face = if convex.is_some() { "convex" } else { "flat" }.into());
+        let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{what}: one fill");
+        about(what, &got, want, 0.005);
+        let shared = solidcraft_kernel::boolean(&got.bodies[0], &tray, BoolOp::Intersect).unwrap();
+        assert!(shared.is_none_or(|b| b.volume_at(1e-9).unwrap() < 1e-3), "{what}: runs into its part");
+        assert!(!got.notices.contains(&WeldNotice::CornerFaceFlush), "{what}: {:?}", got.notices);
+    }
+}
+
+/// A bend of 1 mm sheet, `big` outside: the stretch of its ring, 34 long from `at` along `axis`, between `lo` and `hi`.
+fn ring_between(at: [f64; 3], axis: [f64; 3], big: f64, lo: [f64; 3], hi: [f64; 3]) -> Body {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let cylinder = |r: f64| solidcraft_kernel::cylinder(at.into(), axis.into(), r, 34.0).unwrap();
+    op(&op(&cylinder(big), &cylinder(big - 1.0), BoolOp::Cut), &block(lo, hi), BoolOp::Intersect)
+}
+
+/// A corner of a box of 1 mm sheet bent along all three edges, less `tool`: two bends 5 inside and 6 outside, the
+/// walls' own `u` outside.
+pub(super) fn bent_three_ways(u: f64, tool: &Body) -> Body {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let sheets = [
+        block([6.0, 6.0, 0.0], [40.0, 40.0, 1.0]),
+        block([u, 0.0, 6.0], [40.0, 1.0, 40.0]),
+        block([0.0, u, 6.0], [1.0, 40.0, 40.0]),
+        ring_between([7.0, 6.0, 6.0], [1.0, 0.0, 0.0], 6.0, [7.0, 0.0, 0.0], [40.0, 6.0, 6.0]),
+        ring_between([6.0, 7.0, 6.0], [0.0, 1.0, 0.0], 6.0, [0.0, 7.0, 0.0], [6.0, 40.0, 6.0]),
+        ring_between([u, u, 7.0], [0.0, 0.0, 1.0], u, [0.0, 0.0, 7.0], [u, u, 40.0]),
+    ];
+    let whole = sheets.into_iter().reduce(|a, b| op(&a, &b, BoolOp::Union)).unwrap();
+    op(&whole, tool, BoolOp::Cut)
+}
+
+/// W112 step 2, three bends meeting: a box of 1 mm sheet bent along all three edges of its corner, 5 inside
+/// and 6 outside, with no seam between the walls. Cut out 1 past the bends: the eighth of a ball shell between
+/// them, pi/6 (6³ - 5³) = 47.65 mm3, 1 of each bend's quarter ring (8.64) and 1 x 1 x 1 of each sheet, 76.57;
+/// 3 past them 152.40, told as a wide cutout; by a ball of radius 7 about (4, 4, 4), 183.76. With the walls'
+/// own bend 3 outside, each sheet carried on to the others' outsides, 167.18 (both integrated on a grid): it comes to a
+/// point, with no round piece for a crown, which is told as not laid. Any one or two of the three ends name it, and all
+/// three make one fill.
+///
+/// With the rim flanged outwards instead, the walls' own bend turns the other way from the flange's two: those are
+/// carried on alone to a mitre, and that is told. At a height the walls' corner there is a square angle between the
+/// bends' skins, (7 - a)² - (7 - b)², `a` and `b` the skins 5 and 6 about an axis 5 outside the wall (-6 for `a` in the
+/// flange itself, as far as the cutout goes): over the 6 up to the walls 66 pi - 107/3 = 171.68 mm3.
+#[test]
+fn a_corner_three_bends_meet_at_is_filled_as_if_not_cut_f112() {
+    let cube = |to: f64| block([-1.0; 3], [to; 3]);
+    // halfway round each bend's end, `to` along its axis, in the middle of the sheet
+    let ends = |to: f64, u: f64| {
+        let [k, v] = [6.0, u].map(|big: f64| big - (big - 0.5) * std::f64::consts::FRAC_1_SQRT_2);
+        [[to, k, k], [k, to, k], [v, v, to]]
+    };
+    let weld = |what: &str, tray: &Body, picks: &[[f64; 3]], shape: &str| {
+        let line = picks.iter().map(|&p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+        let s = saved("edge", &[], vec![("line", line)], |s| s.face = shape.into());
+        let got = build_weld(&s, &[("tray", tray)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{what}: one fill, {:?}", got.notices);
+        // (either stand-in for the corner of all three is told)
+        let told = got.notices.iter().any(|n| n.text().is_some_and(|t| t.contains("hree bends")));
+        assert_eq!(told, what == "a flange turned outwards", "{what}: {:?}", got.notices);
+        got
+    };
+    let wide = |got: &super::BuiltWeld| {
+        let told = |n: &WeldNotice| matches!(n, WeldNotice::WideCornerCut { past, .. } if (past - 3.0).abs() < 1e-3);
+        got.notices.iter().any(told)
+    };
+
+    let tray = bent_three_ways(6.0, &cube(7.0));
+    let [p, q, g] = ends(7.0, 6.0);
+    for (what, picks) in [("the base's ends", vec![p, q]), ("a base's and the walls'", vec![p, g]), ("the walls' alone", vec![g]), ("all three", vec![p, q, g])] {
+        let got = weld(what, &tray, &picks, "flat");
+        about(what, &got, 76.566, 0.002);
+        assert!(!wide(&got) && !got.notices.contains(&WeldNotice::CornerFaceFlush), "{what}: {:?}", got.notices);
+    }
+    let far = weld("3 past the bends", &bent_three_ways(6.0, &cube(9.0)), &ends(9.0, 6.0)[..2], "flat");
+    about("3 past the bends", &far, 152.40, 0.002);
+    assert!(wide(&far), "{:?}", far.notices);
+    assert!(holds(&far, [8.0, 8.0, 0.5]) && holds(&far, [8.0, 0.5, 8.0]) && holds(&far, [0.5, 8.0, 8.0]), "all three sheets");
+
+    let pointed = bent_three_ways(3.0, &cube(9.0));
+    for shape in ["flat", "convex"] {
+        let unlike = weld("the walls' bend of 3", &pointed, &ends(9.0, 3.0)[..2], shape);
+        about("the walls' bend of 3", &unlike, 167.18, 0.005);
+        assert_eq!(unlike.notices.contains(&WeldNotice::CornerFaceFlush), shape == "convex", "{shape}: {:?}", unlike.notices);
+    }
+
+    // one face ends all three bends: picked where it goes through the floor, half its thickness up
+    let ball = solidcraft_kernel::sphere([4.0; 3].into(), 7.0).unwrap();
+    let on = 4.0 + (36.75_f64 / 2.0).sqrt();
+    about("a ball's cut", &weld("a ball's cut", &bent_three_ways(6.0, &ball), &[[on, on, 0.5]], "flat"), 183.76, 0.005);
+
+    // the flange lies at the foot here, outside the walls, cut out 1 past all three bends
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let sheets = [
+        block_less([-40.0, -40.0, 0.0], [40.0, 40.0, 1.0], [-5.0, -5.0, -1.0], [41.0, 41.0, 2.0]),
+        block([6.0, 0.0, 6.0], [40.0, 1.0, 40.0]),
+        block([0.0, 6.0, 6.0], [1.0, 40.0, 40.0]),
+        ring_between([6.5, -5.0, 6.0], [1.0, 0.0, 0.0], 6.0, [6.5, -5.0, 0.0], [40.0, 1.0, 6.0]),
+        ring_between([-5.0, 6.5, 6.0], [0.0, 1.0, 0.0], 6.0, [-5.0, 6.5, 0.0], [1.0, 40.0, 6.0]),
+        ring_between([6.0, 6.0, 6.5], [0.0, 0.0, 1.0], 6.0, [0.0, 0.0, 6.5], [6.0, 6.0, 40.0]),
+    ];
+    let whole = sheets.into_iter().reduce(|a, b| op(&a, &b, BoolOp::Union)).unwrap();
+    let flanged = op(&whole, &block([-6.0, -6.0, -1.0], [7.0; 3]), BoolOp::Cut);
+    let k = p[1];
+    let outwards = weld("a flange turned outwards", &flanged, &[[7.0, 1.0 - k, k], [1.0 - k, 7.0, k]], "flat");
+    about("a flange turned outwards", &outwards, 171.68, 0.002);
+}
+
+/// W112 where three bends meet (AlexanderMech, 24 Dec 2026): Convex is one crown over the round piece between them, the ball's
+/// radius 6 raised by h share, share 1 in the middle and nothing along the bends (3 root 3 times the product of the three
+/// ways' parts, squared where the toes are blended); Concave is the same dip. More metal than the flush 76.566 by the
+/// integral of (6 + h share)³ / 3 over the eighth of all ways: 0.5 high 12.309, blended 7.620, 0.5 deep -11.098. 2 deep in
+/// 1 mm is as deep as leaves the 0.2 mark: 0.8, -17.205, told. 1.5 high, more than the sheet is thick, 40.856. 20 high would
+/// be a spike: 6 / (2 root 3) = root 3 is the most, 48.277, told. Over the outer half of the sheet alone 41.032 + 12.309.
+#[test]
+fn a_crown_or_a_dip_lies_on_the_ball_between_three_bends_f112h() {
+    let tray = bent_three_ways(6.0, &block([-1.0; 3], [7.0; 3]));
+    let weld = |what: &str, kind: &str, size: &[(&str, f64)], edit: &dyn Fn(&mut WeldSettings)| {
+        // the ends of the base's two bends, nearer to their outside
+        let k = 6.0 - 5.9 * std::f64::consts::FRAC_1_SQRT_2;
+        let line = [[7.0, k, k], [k, 7.0, k]].map(|p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).to_vec();
+        let s = saved(kind, size, vec![(if kind == "butt" { "groove" } else { "line" }, line)], edit);
+        let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(got.bodies.len() == 1 && !got.notices.contains(&WeldNotice::CornerFaceFlush), "{what}: {:?}", got.notices);
+        got
+    };
+    // on the way from the ball's middle through its own, `r` out
+    let out = |r: f64| [6.0 - r / 3.0_f64.sqrt(); 3];
+    let most = 3.0_f64.sqrt();
+    // beside the walls' start and the bends' ends nothing stands out
+    let c = 6.0 - 6.05 * std::f64::consts::FRAC_1_SQRT_2;
+    for (what, shape, blended, h, skin, want) in [
+        ("convex", "convex", false, 0.5, 6.5, 88.875),
+        ("blended", "convex", true, 0.5, 6.5, 84.186),
+        ("higher than the sheet is thick", "convex", false, 1.5, 7.5, 117.422),
+        ("20 high", "convex", false, 20.0, 6.0 + most, 124.843),
+        ("concave", "concave", false, 0.5, 5.5, 65.468),
+        ("2 deep", "concave", false, 2.0, 5.2, 59.361),
+    ] {
+        let got = weld(what, "edge", &[("h", h)], &|s| (s.face, s.blend_toes) = (shape.into(), blended));
+        about(what, &got, want, 0.002);
+        assert!(holds(&got, out(skin - 0.05)) && !holds(&got, out(skin + 0.05)), "{what}: {skin} from the ball's middle");
+        assert!([[5.98, c, c], [c, 5.98, c], [c, c, 5.98]].iter().all(|&p| !holds(&got, p)), "{what}: runs out at the bends");
+        let shared = solidcraft_kernel::boolean(&got.bodies[0], &tray, BoolOp::Intersect).unwrap();
+        assert!(shared.is_none_or(|b| b.volume_at(1e-9).unwrap() < 1e-3), "{what}: runs into its part");
+        let told = |n: &WeldNotice| match n {
+            WeldNotice::FaceDepthReduced { depth, .. } => (depth - 0.8).abs() < 1e-3,
+            WeldNotice::FaceHeightReduced { height, .. } => (height - most).abs() < 1e-3,
+            _ => false,
+        };
+        assert_eq!(got.notices.iter().any(told), h > 1.5, "{what}: {:?}", got.notices);
+    }
+    let half = weld("half the sheet", "butt", &[("s", 0.5), ("h", 0.5)], &|s| {
+        (s.face, s.penetration) = ("convex".into(), "partial".into());
+    });
+    about("half the sheet", &half, 53.341, 0.002);
+}
+
+/// W611 where three bends meet: a butt weld with partial penetration fills that corner too only as deep as asked, on
+/// the side clicked, by any bend's end. It filled all 76.57 mm3 without a word. By hand on the box of 1 mm sheet cut 1
+/// past its bends of 5 / 6, a layer between the radii `a` and `b`: the eighth of a ball shell pi/6 (b³ - a³), 1 of each
+/// bend's quarter ring 3 x pi/4 (b² - a²), and 1 x 1 of each sheet 3 (b - a). 0.5 deep 35.53 inside and 41.03 outside,
+/// 0.25 on both 17.10 and 21.23. The symbol's arrow points from the side clicked. The side saved with the weld goes
+/// before its points, which the part may have left since.
+#[test]
+fn a_partial_butt_weld_fills_a_corner_three_bends_meet_at_on_the_side_clicked_f112e() {
+    let tray = bent_three_ways(6.0, &block([-1.0; 3], [7.0; 3]));
+    // halfway round the end of the first bend, of the second and of the walls' own, `r` from its axis
+    let end = |axis: usize, r: f64| {
+        let k = 6.0 - r * std::f64::consts::FRAC_1_SQRT_2;
+        [0, 1, 2].map(|i| if i == axis { 7.0 } else { k })
+    };
+    let weld = |what: &str, ends: &[[f64; 3]], deep: f64, both: bool, side: &[&str]| {
+        let line = ends.iter().map(|&p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+        let s = saved("butt", &[("s", deep)], vec![("groove", line)], |s| {
+            (s.face, s.penetration, s.both_sides) = ("flat".into(), "partial".into(), both);
+            s.corner_sides = side.iter().map(|side| (*side).to_owned()).collect();
+        });
+        let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let tie = crate::weld_symbol_place::weld_tie(&s, &[("tray", &tray)]).unwrap().unwrap();
+        (got, tie.side.iter().sum::<f64>())
+    };
+    let (inside, outside) = (35.534, 41.032);
+    for (what, ends, side, deep, want, low) in [
+        ("inside", vec![end(0, 5.1), end(1, 5.1)], None, 0.5, inside, 0.5),
+        ("outside", vec![end(0, 5.9), end(1, 5.9)], None, 0.5, outside, 0.0),
+        ("the walls' end, inside", vec![end(2, 5.1)], None, 0.5, inside, 0.5),
+        ("the walls' end, outside", vec![end(2, 5.9)], None, 0.5, outside, 0.0),
+        ("saved inside", vec![end(0, 5.9), end(1, 5.9)], Some("inside"), 0.5, inside, 0.5),
+        ("the walls' end, saved outside", vec![end(2, 5.1)], Some("outside"), 0.5, outside, 0.0),
+        ("all of the sheet, inside", vec![end(0, 5.1), end(1, 5.1)], None, 1.0, 76.566, 0.0),
+    ] {
+        let (got, from) = weld(what, &ends, deep, false, side.as_slice());
+        assert_eq!(got.bodies.len(), 1, "{what}: one fill, {:?}", got.notices);
+        about(what, &got, want, 0.002);
+        let r = got.bodies[0].exact_bounds().unwrap();
+        assert!([r.min.x, r.min.y, r.min.z].iter().all(|at| (at - low).abs() < 1e-3), "{what}: {r:?}");
+        let through = got.notices.iter().any(|n| n.text().is_some_and(|t| t.contains("goes right through")));
+        assert_eq!(through, deep >= 1.0, "{what}: {:?}", got.notices);
+        // (out of the corner, against two of the axes, or into the box)
+        assert!(if what.ends_with("outside") { from < -1.0 } else { from > 1.0 }, "{what}: the arrow from {from}");
+    }
+    let (both, _) = weld("both", &[end(0, 5.9), end(1, 5.9)], 0.25, true, &[]);
+    let laid: Vec<f64> = both.bodies.iter().map(|b| b.volume_at(1e-9).unwrap()).collect();
+    assert!(laid.len() == 2 && (laid[0] - 21.228).abs() < 0.05 && (laid[1] - 17.104).abs() < 0.05, "the side clicked first: {laid:?}");
+}
+
+/// `body` turned by `angle` about the z axis through the origin.
+fn turned_flat(body: &Body, angle: f64) -> Body {
+    let (sin, cos) = (angle.det_sin(), angle.det_cos());
+    let turned = [[cos, sin, 0.0, 0.0], [-sin, cos, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+    solidcraft_kernel::transform_matrix(body, turned).unwrap()
+}
+
+/// A tray of sheet 2, bends 2 inside and 4 outside turning by `turn` into its walls, 15 high, its corner rolled about
+/// the upright line through (12, 12): the sheet's section turned about it, 8 out to the middle of the bend, between two
+/// straight runs, or (`pan`) all the way round. The walls are 16 long before the rim is cut: enough for 15 up at 60 degrees
+/// (2 + 16 sin 60 = 15.86), and short of the axis at 120 (their inside ends at x 4 - 2 sin 120 + 16 / 2 = 10.27).
+fn rolled_tray(turn: f64, pan: bool) -> Body {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let (sin, cos) = (turn.det_sin(), turn.det_cos());
+    // towards -x, `radius` from the middle of the bend at its end, `far` on along the wall
+    let on = |radius: f64, far: f64| [4.0 - radius * sin - far * cos, 12.0, 4.0 - radius * cos + far * sin];
+    let line = |start: [f64; 3], end: [f64; 3]| Curve::Line { start, end };
+    let arc = |radius: f64, axis: f64, reference: [f64; 3]| Curve::Arc {
+        center: [4.0, 12.0, 4.0],
+        axis: [0.0, axis, 0.0],
+        reference,
+        radius,
+        start: 0.0,
+        end: turn,
+    };
+    let section = [
+        line([12.0, 12.0, 0.0], [4.0, 12.0, 0.0]),
+        arc(4.0, 1.0, [0.0, 0.0, -1.0]),
+        line(on(4.0, 0.0), on(4.0, 16.0)),
+        line(on(4.0, 16.0), on(2.0, 16.0)),
+        line(on(2.0, 16.0), on(2.0, 0.0)),
+        arc(2.0, -1.0, [-sin, 0.0, -cos]),
+        line([4.0, 12.0, 2.0], [12.0, 12.0, 2.0]),
+        line([12.0, 12.0, 2.0], [12.0, 12.0, 0.0]),
+    ];
+    let round = profiles::revolve_curves(&section, [12.0, 12.0, 0.0], [0.0, 0.0, 1.0], if pan { TAU } else { TAU / 4.0 }, !pan, None).unwrap();
+    let under_rim = block([-40.0, -40.0, -1.0], [60.0, 60.0, 15.0]);
+    if pan {
+        return op(&round, &under_rim, BoolOp::Intersect);
+    }
+    let front = bend_to_a_corner(false, [0.0, 4.0, 4.0], [1.0, 1.0], [2.0, 4.0], turn, [8.0, 16.0], 12.0);
+    let side = bend_to_a_corner(true, [4.0, 0.0, 4.0], [1.0, 1.0], [2.0, 4.0], turn, [8.0, 16.0], 12.0);
+    let whole = [front, side, block([12.0, 12.0, 0.0], [40.0, 40.0, 2.0])].iter().fold(round, |all, one| op(&all, one, BoolOp::Union));
+    op(&whole, &under_rim, BoolOp::Intersect)
+}
+
+/// W112 step 6, a corner whose wall is rolled instead of bent, a cone's where the walls lean: whatever is cut out of it is
+/// filled as if it were not cut, by one pick. The metal of the tray of [`rolled_tray`] inside each cutout, integrated on
+/// a grid apart from the builder: the whole corner 493.93, 565.49 and 498.85 mm3 with walls at 90, 60 and 120 degrees (there the wall
+/// leans in over the base); a hole of 4 through the ring alone 25.51, which nothing filled; a notch through the rim 403.54,
+/// 595.82 and 330.80.
+///
+/// And the box of `bent_three_ways` with the walls' own bend 20 outside, by Pappus: a quarter of the base's 14² pi / 4, of
+/// the bend's ring (14 x 8.6394 + 30.3333) pi / 2 and of the wall 15 x 30.6305, with 29 of base, 2 x 8.6394 of bends and 30
+/// of walls beside it, 927.31. Three bends carried on filled 964.7, a sharp foot 6 out past the ring, and told nothing.
+#[test]
+fn a_corner_with_a_rolled_wall_is_filled_as_if_not_cut_f112g() {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let weld = |what: &str, tray: &Body, at: [f64; 3], shape: &str| {
+        let line = vec![face("tray", tray.nearest_face(at.into()).unwrap().1, at)];
+        let s = saved("edge", &[], vec![("line", line)], |s| s.face = shape.into());
+        let got = build_weld(&s, &[("tray", tray)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{what}: one fill, {:?}", got.notices);
+        assert!(!got.notices.iter().any(|n| n.text().is_some_and(|t| t.contains("hree bends"))), "{what}: {:?}", got.notices);
+        let shared = solidcraft_kernel::boolean(&got.bodies[0], tray, BoolOp::Intersect).unwrap();
+        assert!(shared.is_none_or(|b| b.volume_at(1e-9).unwrap() < 1e-3), "{what}: runs into its part");
+        got
+    };
+    // 7.5 from the round's axis its middle, 5.5 the near side of its wall
+    let [k, near] = [7.5, 5.5].map(|far: f64| 12.0 - far * std::f64::consts::FRAC_1_SQRT_2);
+    let drill = solidcraft_kernel::cylinder([k, k, -1.0].into(), [0.0, 0.0, 1.0].into(), 2.0, 5.5).unwrap();
+    let in_drill = [near, near, 1.0];
+    let whole = block([-40.0, -40.0, -1.0], [13.0, 13.0, 9.0]);
+    let rim = block([-40.0, -40.0, -1.0], [9.5, 9.5, 60.0]);
+    for (degrees, turn, wants) in
+        [(90, TAU / 4.0, [493.93, 25.51, 403.54]), (60, TAU / 6.0, [565.49, 25.51, 595.82]), (120, TAU / 3.0, [498.85, 25.51, 330.80])]
+    {
+        let tray = rolled_tray(turn, false);
+        // the middle of the bend's end at the whole corner's cut, and places on the other two
+        let on_bend = [13.0, 4.0 - 3.0 * (turn / 2.0).det_sin(), 4.0 - 3.0 * (turn / 2.0).det_cos()];
+        for ((name, tool, at), want) in
+            [("the whole corner", &whole, on_bend), ("a hole", &drill, in_drill), ("a notch", &rim, [9.5, 7.0, 1.0])].into_iter().zip(wants)
+        {
+            let what = format!("{name}, {degrees} degrees");
+            let got = weld(&what, &op(&tray, tool, BoolOp::Cut), at, "flat");
+            about(&what, &got, want, 0.003);
+            assert!(!got.notices.contains(&WeldNotice::CornerFaceFlush), "{what}: {:?}", got.notices);
+        }
+    }
+    let pan = weld("a round pan", &op(&rolled_tray(TAU / 4.0, true), &drill, BoolOp::Cut), in_drill, "convex");
+    about("a round pan", &pan, 25.51, 0.003);
+    assert!(pan.notices.contains(&WeldNotice::CornerFaceFlush), "{:?}", pan.notices);
+
+    let m = 6.0 - 5.5 * std::f64::consts::FRAC_1_SQRT_2;
+    let boxed = bent_three_ways(20.0, &block([-1.0; 3], [21.0; 3]));
+    for at in [[21.0, m, m], [m, 21.0, m]] {
+        let got = weld("walls rolled 20", &boxed, at, "flat");
+        about("walls rolled 20", &got, 927.31, 0.002);
+        // in the ring halfway round it, and under it where the sharp foot stood
+        assert!(holds(&got, [7.35, 7.35, 2.11]) && !holds(&got, [6.0, 6.0, 0.5]), "the ring");
+        assert!(got.notices.iter().any(|n| matches!(n, WeldNotice::WideCornerCut { past, .. } if (past - 15.0).abs() < 1e-3)), "{:?}", got.notices);
+    }
+}
+
+/// W112 step 6 under a face (AlexanderMech, 24 Dec 2026, as where three bends meet): one crown or dip over the ring, h high in
+/// its middle, nothing at both its ends, along the base and where the wall starts. More metal than flush by the ring's own
+/// integral, 8 out to the middle of the bend and 4 its skin, or 14 and 6: 22.38 on the whole corner at 90 degrees, 13.81
+/// blended, -20.31 for a dip; 13.88 at 60 degrees; on the box with walls rolled 20 55.72, and 177.71 where the crown is 1.5
+/// high, more than its sheet of 1 is thick. 20 high on the bend of 4 would be a spike: 4 / (2 root 2) = root 2 is the most,
+/// 68.91, told.
+#[test]
+fn a_crown_or_a_dip_lies_on_the_ring_under_a_rolled_wall_f112i() {
+    let boxed = bent_three_ways(20.0, &block([-1.0; 3], [21.0; 3]));
+    let cut = |turn: f64| solidcraft_kernel::boolean(&rolled_tray(turn, false), &block([-40.0, -40.0, -1.0], [13.0, 13.0, 9.0]), BoolOp::Cut);
+    let [square, leaning] = [TAU / 4.0, TAU / 6.0].map(|turn| cut(turn).unwrap().unwrap());
+    let on_bend = |turn: f64| [13.0, 4.0 - 3.0 * (turn / 2.0).det_sin(), 4.0 - 3.0 * (turn / 2.0).det_cos()];
+    let m = 6.0 - 5.5 * std::f64::consts::FRAC_1_SQRT_2;
+    // `off` out from the ring's skin in its middle, `major` from the axis at (`axis`, `axis`) to the bend's middle, `big` high
+    let middle = |axis: f64, major: f64, big: f64, off: f64| {
+        let k = (big + off) * std::f64::consts::FRAC_1_SQRT_2;
+        let out = axis - (major + k) * std::f64::consts::FRAC_1_SQRT_2;
+        [out, out, big - k]
+    };
+    for (what, tray, at, shape, blended, want, h, rise) in [
+        ("convex", &square, on_bend(TAU / 4.0), "convex", false, 516.31, 0.5, 0.5),
+        ("blended", &square, on_bend(TAU / 4.0), "convex", true, 507.74, 0.5, 0.5),
+        ("concave", &square, on_bend(TAU / 4.0), "concave", false, 473.62, 0.5, -0.5),
+        ("20 high", &square, on_bend(TAU / 4.0), "convex", false, 562.84, 20.0, std::f64::consts::SQRT_2),
+        ("60 degrees, convex", &leaning, on_bend(TAU / 6.0), "convex", false, 579.37, 0.5, 0.0),
+        ("walls rolled 20", &boxed, [21.0, m, m], "convex", false, 983.03, 0.5, 0.0),
+        ("walls rolled 20, higher than the sheet is thick", &boxed, [21.0, m, m], "convex", false, 1105.02, 1.5, 0.0),
+    ] {
+        let line = vec![face("tray", tray.nearest_face(at.into()).unwrap().1, at)];
+        let s = saved("edge", &[("h", h)], vec![("line", line)], |s| (s.face, s.blend_toes) = (shape.into(), blended));
+        let got = build_weld(&s, &[("tray", tray)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(got.bodies.len() == 1 && !got.notices.contains(&WeldNotice::CornerFaceFlush), "{what}: {:?}", got.notices);
+        about(what, &got, want, 0.003);
+        let told = |n: &WeldNotice| matches!(n, WeldNotice::FaceHeightReduced { height, .. } if (height - rise).abs() < 1e-3);
+        assert_eq!(got.notices.iter().any(told), h == 20.0, "{what}: {:?}", got.notices);
+        if rise != 0.0 {
+            let on = |off: f64| middle(12.0, 8.0, 4.0, rise + off);
+            assert!(holds(&got, on(-0.05)) && !holds(&got, on(0.05)), "{what}: that high in the middle");
+        }
+        let shared = solidcraft_kernel::boolean(&got.bodies[0], tray, BoolOp::Intersect).unwrap();
+        assert!(shared.is_none_or(|b| b.volume_at(1e-9).unwrap() < 1e-3), "{what}: runs into its part");
+    }
+}
+
+/// W112 step 6, a butt weld with partial penetration there: 0.5 deep in 1 mm lies on the side clicked. The box of the test
+/// above, by Pappus: with 14 to the middle of the bend, the ring (14 A + S) pi / 2 of a layer between the radii `a` and `b`,
+/// A = pi (b² - a²) / 4 and S = (b³ - a³) / 3: 453.84 inside and 473.47 outside, together the whole 927.31.
+#[test]
+fn a_partial_butt_weld_fills_a_corner_with_a_rolled_wall_on_the_side_clicked_f112g() {
+    let boxed = bent_three_ways(20.0, &block([-1.0; 3], [21.0; 3]));
+    for (what, r, want) in [("inside", 5.1, 453.84), ("outside", 5.9, 473.47)] {
+        let k = 6.0 - r * std::f64::consts::FRAC_1_SQRT_2;
+        let groove = [[21.0, k, k], [k, 21.0, k]].iter().map(|&p| face("tray", boxed.nearest_face(p.into()).unwrap().1, p)).collect();
+        let s = saved("butt", &[("s", 0.5)], vec![("groove", groove)], |s| (s.face, s.penetration) = ("flat".into(), "partial".into()));
+        let got = build_weld(&s, &[("tray", &boxed)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{what}: one fill, {:?}", got.notices);
+        about(what, &got, want, 0.002);
+    }
+}
+
+
+/// W112 step 6, a wall that is rolled on from its bend with no flat between them, as a contour flange through two arcs makes
+/// it: the corner is filled up to where the roll starts, as beside a flat wall. The tray of the test of leaning bends at 60
+/// degrees, its front wall rolled 30 inside from the bend on: 2 x 2 (1 - cos 60) (4³ - 2³) / 3 = 18.67 mm3.
+#[test]
+fn a_bend_that_a_rolled_wall_goes_on_from_is_a_corner_s_f112g() {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let turn = TAU / 6.0;
+    let (sin, cos) = (turn.det_sin(), turn.det_cos());
+    let front = bend_to_a_corner(false, [0.0, 0.0, 4.0], [1.0, 1.0], [2.0, 4.0], turn, [0.0, 0.0], 0.0);
+    let side = bend_to_a_corner(true, [0.0, 0.0, 4.0], [1.0, 1.0], [2.0, 4.0], turn, [0.0, 1.0], 0.0);
+    // the roll's axis lies 28 back along the bend's last radius, so that its skins, 30 and 32, leave the bend's 2 and 4
+    let axis = [0.0, 28.0 * sin, 4.0 + 28.0 * cos];
+    let at = |x: f64, radius: f64| [x, axis[1] - radius * sin, axis[2] - radius * cos];
+    let corners = [at(0.0, 30.0), at(0.0, 32.0), at(40.0, 32.0), at(40.0, 30.0), at(0.0, 30.0)];
+    let section: Vec<Curve> = corners.windows(2).map(|ab| Curve::Line { start: ab[0], end: ab[1] }).collect();
+    let roll = profiles::revolve_curves(&section, axis, [-1.0, 0.0, 0.0], TAU / 18.0, true, None).unwrap();
+    let tray = [front, side, roll].iter().fold(block([0.0; 3], [40.0, 40.0, 2.0]), |all, one| op(&all, one, BoolOp::Union));
+    let (out, up) = (3.0 * (turn / 2.0).det_sin(), 4.0 - 3.0 * (turn / 2.0).det_cos());
+    let line = [[0.0, -out, up], [-out, 0.0, up]].iter().map(|&p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+    let s = saved("edge", &[], vec![("line", line)], |s| s.face = "flat".into());
+    let got = build_weld(&s, &[("tray", &tray)]).unwrap();
+    assert_eq!(got.bodies.len(), 1, "one fill, {:?}", got.notices);
+    about("a wall rolled on from the bend", &got, 18.6667, 0.005);
+}
+/// The floor of a corner of `plan` radians at the origin, its sides 40 along x and at that angle, z `from` to `to`.
+fn floor_at(plan: f64, from: f64, to: f64) -> Body {
+    use solidcraft_kernel::api::{Loop2, Plane, Region2, Vec2, Vec3};
+    let [x, y] = [40.0 * plan.det_cos(), 40.0 * plan.det_sin()];
+    let frame = Plane { origin: Vec3::new(0.0, 0.0, 0.0), x: Vec3::new(1.0, 0.0, 0.0), y: Vec3::new(0.0, 1.0, 0.0) };
+    let outer = Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(40.0, 0.0), Vec2::new(40.0 + x, y), Vec2::new(x, y)]);
+    solidcraft_kernel::extrude_planar_regions(&frame, &[Region2 { outer, holes: Vec::new() }], from, to).unwrap()
+}
+
+/// W112 steps 2 and 3 at a corner that is not square in plan, sheet 2, bends 2 inside and 4 outside. The
+/// mitre stands cot(plan / 2) as far along each bend as at a square corner: 2 (4³ - 2³) / 3 x cot = 21.55 mm3
+/// at 120 degrees, 64.66 at 60; under a crown of 0.5, 25.93 and 77.80. Returns turned out, 2.14 clear of
+/// the walls' corner, their axes 2 outside them: 2 (3.2947 x 3π - 18.67 cot 60) = 40.55, crowned 43.70 (the
+/// crowns integrated). 1.5 high does not close over the shorter run at 120 degrees: 4 / (2 √2) x cot 60 = 0.82, told.
+/// (No walls: with an open seam over it the corner has that seam's face, at these angles too, W962e.)
+#[test]
+fn a_corner_that_is_not_square_in_plan_is_filled_and_faced_f112() {
+    let union = |a: &Body, b: &Body| solidcraft_kernel::boolean(a, b, BoolOp::Union).unwrap().unwrap();
+    let square = TAU / 4.0;
+    let k = 3.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let round = |plan: f64, p: [f64; 3]| {
+        let (sin, cos) = ((plan - square).det_sin(), (plan - square).det_cos());
+        [p[0] * cos - p[1] * sin, p[0] * sin + p[1] * cos, p[2]]
+    };
+    let box_corner = |plan: f64| {
+        let bend = |side: bool| bend_to_a_corner(side, [0.0, 0.0, 4.0], [1.0, 1.0], [2.0, 4.0], square, [0.0, 0.0], 0.0);
+        let tray = union(&union(&floor_at(plan, 0.0, 2.0), &bend(false)), &turned_flat(&bend(true), plan - square));
+        (tray, [[0.0, -k, 4.0 - k], round(plan, [-k, 0.0, 4.0 - k])])
+    };
+    let returns = |plan: f64| {
+        let arm = |side: bool| {
+            let at = if side { [-2.0, 0.0, 36.0] } else { [0.0, -2.0, 36.0] };
+            bend_to_a_corner(side, at, [-1.0, -1.0], [2.0, 4.0], square, [6.0, 10.0], 2.14)
+        };
+        let tray = union(&union(&floor_at(plan, 24.0, 26.0), &arm(false)), &turned_flat(&arm(true), plan - square));
+        (tray, [[2.14, k - 2.0, 36.0 + k], round(plan, [k - 2.0, 2.14, 36.0 + k])])
+    };
+    let (wide, narrow) = (TAU / 3.0, TAU / 6.0);
+    for (what, (tray, ends), h, want) in [
+        ("120 degrees", box_corner(wide), None, 21.554),
+        ("120 degrees, convex", box_corner(wide), Some(0.5), 25.933),
+        ("60 degrees", box_corner(narrow), None, 64.663),
+        ("60 degrees, convex", box_corner(narrow), Some(0.5), 77.800),
+        ("returns out at 120 degrees", returns(wide), None, 40.549),
+        ("returns out at 120 degrees, convex", returns(wide), Some(0.5), 43.698),
+    ] {
+        let line = ends.map(|p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).to_vec();
+        let weld = |h: Option<f64>| {
+            let size: Vec<(&str, f64)> = h.map(|h| ("h", h)).into_iter().collect();
+            let s = saved("edge", &size, vec![("line", line.clone())], |s| s.face = if h.is_some() { "convex" } else { "flat" }.into());
+            build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{what}: {e}"))
+        };
+        let got = weld(h);
+        assert_eq!(got.bodies.len(), 1, "{what}: one fill");
+        // (0.5 is under half of each one's run: returns at 120 degrees run 2.478 from their ends to the crease)
+        let lowered = |n: &WeldNotice| matches!(n, WeldNotice::FaceHeightReduced { .. });
+        assert!(!got.notices.iter().any(lowered), "{what}: {:?}", got.notices);
+        about(what, &got, want, if h.is_some() { 0.01 } else { 0.002 });
+        assert!(!got.notices.contains(&WeldNotice::CornerFaceFlush), "{what}: {:?}", got.notices);
+        let shared = solidcraft_kernel::boolean(&got.bodies[0], &tray, BoolOp::Intersect).unwrap();
+        assert!(shared.is_none_or(|b| b.volume_at(1e-9).unwrap() < 1e-3), "{what}: runs into its part");
+        if what == "120 degrees" {
+            let told = |n: &WeldNotice| matches!(n, WeldNotice::FaceHeightReduced { height, .. } if (height - 0.8165).abs() < 1e-3);
+            let notices = weld(Some(1.5)).notices;
+            assert!(notices.iter().any(told), "{notices:?}");
+        }
+    }
+}
+
+/// W112 step 3 between unlike bends, sheet 2, 2 and 4 inside: the face of `a_corner_between_leaning_or_unlike_bends_..`
+/// (0.5 high or deep halfway round the crease, out to nothing at the base and, his answer of 24 Dec, at the walls; 79.78
+/// flush, 90.89 crowned) where the walls lean out at 60 degrees, where the relief is cut 3 past both bends, and
+/// where the corner has 120 degrees in plan. All integrated on a grid straight from that shape, which gives those two
+/// numbers too, and 67.81 for the 67.83 between bends alike. The base beside the bends stays flat. 2 high does not close at 60
+/// degrees: halfway round the bend of 6, 0.80385 up, the one of 4 stands 2.4051 out, half of that is the most, 1.2026, told.
+/// (No walls: with an open seam over it the corner has that seam's face, W962i.)
+#[test]
+fn a_face_is_laid_between_unlike_bends_at_any_corner_f112d() {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let square = TAU / 4.0;
+    // the tray, its bends' ends `past` the corner, and the middle of each end
+    let corner = |plan: f64, turn: f64, past: f64| {
+        let bend = |side: bool, r: f64| bend_to_a_corner(side, [0.0, 0.0, r + 2.0], [1.0, 1.0], [r, r + 2.0], turn, [0.0, 0.0], 0.0);
+        let front = op(&floor_at(plan, 0.0, 2.0), &bend(false, 2.0), BoolOp::Union);
+        let whole = op(&front, &turned_flat(&bend(true, 4.0), plan - square), BoolOp::Union);
+        let tray = if past > 0.0 { op(&whole, &block([-20.0, -20.0, -1.0], [past, past, 20.0]), BoolOp::Cut) } else { whole };
+        let mid = |r: f64| [-(r + 1.0) * (turn / 2.0).det_sin(), r + 2.0 - (r + 1.0) * (turn / 2.0).det_cos()];
+        let ([y, z], [x, h]) = (mid(2.0), mid(4.0));
+        // (the second end lies square to its own edge, turned with it)
+        let (sin, cos) = ((plan - square).det_sin(), (plan - square).det_cos());
+        (tray, [[past, y, z], [x * cos - past * sin, x * sin + past * cos, h]])
+    };
+    let weld = |what: &str, (tray, ends): &(Body, [[f64; 3]; 2]), shape: &str, h: f64| {
+        let line = ends.map(|p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).to_vec();
+        let s =
+            saved("edge", &[("h", h)], vec![("line", line)], |s| (s.face, s.blend_toes) = (shape.replace("blended", "convex"), shape == "blended"));
+        let got = build_weld(&s, &[("tray", tray)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{what}: one fill");
+        assert!(!got.notices.contains(&WeldNotice::CornerFaceFlush), "{what}: {:?}", got.notices);
+        got
+    };
+    let (lean, past, wide) = (corner(square, TAU / 6.0, 0.0), corner(square, square, 3.0), corner(TAU / 3.0, square, 0.0));
+    for (what, at, shape, want) in [
+        ("leaning, flat", &lean, "flat", 40.37),
+        ("leaning, convex", &lean, "convex", 45.83),
+        ("3 past, flat", &past, "flat", 185.18),
+        ("3 past, convex", &past, "convex", 196.28),
+        ("3 past, concave", &past, "concave", 175.04),
+        ("3 past, blended", &past, "blended", 193.31),
+        ("120 degrees, flat", &wide, "flat", 45.16),
+        ("120 degrees, convex", &wide, "convex", 51.00),
+    ] {
+        let got = weld(what, at, shape, 0.5);
+        about(what, &got, want, 0.005);
+        let shared = solidcraft_kernel::boolean(&got.bodies[0], &at.0, BoolOp::Intersect).unwrap();
+        assert!(shared.is_none_or(|b| b.volume_at(1e-9).unwrap() < 1e-3), "{what}: runs into its part");
+        if what.starts_with("3 past") {
+            assert!(holds(&got, [1.5, 1.5, 0.05]) && !holds(&got, [1.5, 1.5, -0.05]), "{what}: the base's own corner is flat");
+        }
+        // no wall is cut here: at 120 degrees each bend's end was read as a cutout 5 up the other's wall
+        let wide = got.notices.iter().any(|n| matches!(n, WeldNotice::WideCornerCut { .. }));
+        assert_eq!(wide, what.starts_with("3 past"), "{what}: {:?}", got.notices);
+        // behind the toes the fill is as round as the bends, halfway round each: the face's spline stood up to 0.09 off them
+        if what.starts_with("3 past") {
+            for x in [0.3, 1.0, 2.0, 2.9] {
+                for off in [-0.01, 0.01] {
+                    let k = [4.0, 6.0].map(|r: f64| (r + off) * std::f64::consts::FRAC_1_SQRT_2);
+                    for p in [[x, -k[0], 4.0 - k[0]], [-k[1], x, 6.0 - k[1]]] {
+                        assert_eq!(holds(&got, p), off < 0.0, "{what}: {p:?}");
+                    }
+                }
+            }
+        }
+        // no step at the larger bend's wall, z 6: a hair under it the face is as flush as the wall
+        if what == "3 past, convex" {
+            let r = got.bodies[0].exact_bounds().unwrap();
+            assert!(!holds(&got, [-6.02, 1.0, 5.99]) && holds(&got, [-5.98, 1.0, 5.99]) && r.min.x > -6.1, "{what}: {r:?}");
+        }
+    }
+    let told = |n: &WeldNotice| matches!(n, WeldNotice::FaceHeightReduced { height, .. } if (height - 1.2026).abs() < 1e-3);
+    let high = weld("leaning, 2 high", &lean, "convex", 2.0);
+    assert!(high.notices.iter().any(told), "{:?}", high.notices);
+}
+
+/// W112 step 3: where the bends' ends run into the corner a face that would fit lower is laid lower, told (W141); it was
+/// left out, told as flush. The same bends cut aslant from the base's corner, x = y / 2 and y = x / 3, so that both ends
+/// stand 2 past it at the walls: halfway round the bend of 6, 1.75736 up, the one of 4 stands 3.3122 out, 1.3122 past that
+/// end, half of that the most, 0.656. Flush 79.784 less what of the two bends stands in the corner, (56 / 3 + 12) / 2 + 152 / 9 = 47.56 mm3;
+/// raised or hollow 0.5 52.2 and 43.4, raised as high as fits 53.8, integrated on a grid as above.
+#[test]
+fn a_face_between_unlike_bends_that_run_into_the_corner_is_as_high_as_fits_f112d() {
+    use solidcraft_kernel::api::{Loop2, Plane, Region2, Vec2};
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let bend = |side: bool, r: f64| bend_to_a_corner(side, [0.0, 0.0, r + 2.0], [1.0, 1.0], [r, r + 2.0], TAU / 4.0, [0.0, 3.0], -3.0);
+    // (each bend cut on its own: whole, the two would run through each other)
+    let less = |bend: &Body, off: &[[f64; 2]]| {
+        let outer = Loop2::polygon(&off.iter().map(|&[x, y]| Vec2::new(x, y)).collect::<Vec<_>>());
+        let off = solidcraft_kernel::extrude_planar_regions(&Plane::XY, &[Region2 { outer, holes: Vec::new() }], -1.0, 20.0).unwrap();
+        op(bend, &off, BoolOp::Cut)
+    };
+    let front = less(&bend(false, 2.0), &[[0.0, 0.0], [0.0, 10.0], [-20.0, 10.0], [-20.0, -40.0]]);
+    let side = less(&bend(true, 4.0), &[[0.0, 0.0], [-30.0, -10.0], [-30.0, -20.0], [10.0, -20.0], [10.0, 0.0]]);
+    let tray = op(&op(&floor_at(TAU / 4.0, 0.0, 2.0), &front, BoolOp::Union), &side, BoolOp::Union);
+    // on the slanting ends, in the middle of the sheet
+    let mid = |r: f64| (-(r + 1.0) * std::f64::consts::FRAC_1_SQRT_2, r + 2.0 - (r + 1.0) * std::f64::consts::FRAC_1_SQRT_2);
+    let ((y, z), (x, h)) = (mid(2.0), mid(4.0));
+    let line = [[y / 2.0, y, z], [x, x / 3.0, h]].map(|p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).to_vec();
+    let most = 0.656_092;
+    for (shape, asked, want) in [("flat", 0.5, 47.562), ("convex", 0.5, 52.2), ("concave", 0.5, 43.4), ("convex", 1.0, 53.8)] {
+        let s = saved("edge", &[("h", asked)], vec![("line", line.clone())], |s| s.face = shape.into());
+        let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{shape} {asked}: {e}"));
+        assert!(got.bodies.len() == 1 && !got.notices.contains(&WeldNotice::CornerFaceFlush), "{shape} {asked}: {:?}", got.notices);
+        about(&format!("{shape} {asked}"), &got, want, 0.005);
+        let lowered = |n: &WeldNotice| match n {
+            WeldNotice::FaceHeightReduced { height, .. } => (height - most).abs() < 1e-3,
+            WeldNotice::FaceDepthReduced { depth, .. } => (depth - most).abs() < 1e-3,
+            _ => false,
+        };
+        assert_eq!(got.notices.iter().any(lowered), shape != "flat" && asked > most, "{shape} {asked}: {:?}", got.notices);
+    }
+}
+
+
+/// B31-1: a box's returns turned outwards, 0.14 clear of the corner: the bends carried on to the mitre
+/// outside the walls, 2 x (2.14 + 0.0194) x 3π = 40.70 mm3 (3π the bend's section, its middle 0.0194
+/// outside the wall), nothing down the seam between the walls below.
+#[test]
+fn a_corner_between_returns_turned_out_is_filled_and_its_seam_left_w354() {
+    let op = |a: &Body, b: &Body| solidcraft_kernel::boolean(a, b, BoolOp::Union).unwrap().unwrap();
+    let arm = |side: bool| {
+        let at = if side { [-2.0, 0.0, 36.0] } else { [0.0, -2.0, 36.0] };
+        bend_to_a_corner(side, at, [-1.0, -1.0], [2.0, 4.0], TAU / 4.0, [6.0, 10.0], 2.14)
+    };
+    let tray = op(&op(&block([0.0, 0.0, 24.0], [40.0, 40.0, 26.0]), &arm(false)), &arm(true));
+    let on = |p: [f64; 3]| face("tray", tray.nearest_face(p.into()).unwrap().1, p);
+    let k = 3.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let line = vec![on([2.14, k - 2.0, 36.0 + k]), on([k - 2.0, 2.14, 36.0 + k])];
+    for (kind, group) in [("edge", "line"), ("butt", "groove")] {
+        let size: &[(&str, f64)] = if kind == "butt" { &[("h", 1.0)] } else { &[] };
+        let s = saved(kind, size, vec![(group, line.clone())], |s| s.face = "flat".into());
+        let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{kind}: one fill");
+        about(kind, &got, 40.704, 0.002);
+        assert!(holds(&got, [1.5, -1.5, 39.0]) && holds(&got, [-1.5, 1.5, 39.0]), "{kind}: both sides of the mitre");
+        assert!(got.bodies[0].exact_bounds().unwrap().min.z > 35.99, "{kind}: the seam below stays open");
+    }
+}
+
+/// W112: SM10's foot (sheet 4, bends 5 inside and 9 outside) with a relief cut past the bends. 14 square:
+/// 2 (9³ - 5³) / 3 and 5 more of each bend's quarter ring, and the base's own 5 x 5 x 4, 942.49 mm3, flat
+/// where the base is; Convex and Concave 1 bow the bends only (1080.84 and 816.65, integrated). Cut
+/// slanting from (13, -1) over (9, 9) to (-1, 13), as a torn one runs: 402.67 and twice the ring's section
+/// times 3.6 - 0.4 x 4.4224 (its middle), 563.73 mm3, and 669.81 under a crown from that slant on.
+#[test]
+fn a_relief_cut_past_the_bends_is_filled_to_the_uncut_corner_w354() {
+    use solidcraft_kernel::api::{Loop2, Plane, Region2, Vec2, Vec3};
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    // (no walls: with an open seam over it the corner has that seam's face, W848)
+    let bend = |side: bool| bend_to_a_corner(side, [9.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 0.0], 0.0);
+    let whole = op(&op(&block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), &bend(false), BoolOp::Union), &bend(true), BoolOp::Union);
+    let cut = |points: &[[f64; 2]]| {
+        let frame = Plane { origin: Vec3::new(0.0, 0.0, 0.0), x: Vec3::new(1.0, 0.0, 0.0), y: Vec3::new(0.0, 1.0, 0.0) };
+        let outer = Loop2::polygon(&points.iter().map(|p| Vec2::new(p[0], p[1])).collect::<Vec<_>>());
+        let tool = solidcraft_kernel::extrude_planar_regions(&frame, &[Region2 { outer, holes: Vec::new() }], -1.0, 9.0).unwrap();
+        op(&whole, &tool, BoolOp::Cut)
+    };
+    let square = cut(&[[-1.0, -1.0], [14.0, -1.0], [14.0, 14.0], [-1.0, 14.0]]);
+    let slanted = cut(&[[-1.0, -1.0], [13.0, -1.0], [9.0, 9.0], [-1.0, 13.0]]);
+    let k = 9.0 - 7.0 / 2.0_f64.sqrt();
+    let on_the_slant = 13.0 - 0.4 * (k + 1.0);
+    for (what, tray, x, face_asked, want) in [
+        ("square", &square, 14.0, "flat", 942.49),
+        ("square, convex", &square, 14.0, "convex", 1080.84),
+        ("square, concave", &square, 14.0, "concave", 816.65),
+        ("slanted", &slanted, on_the_slant, "flat", 563.73),
+        ("slanted, convex", &slanted, on_the_slant, "convex", 669.81),
+    ] {
+        let on = |p: [f64; 3]| face("tray", tray.nearest_face(p.into()).unwrap().1, p);
+        let line = vec![on([x, k, k]), on([k, x, k])];
+        let s = saved("fillet", &[("z", 4.0), ("h", 1.0)], vec![("line", line)], |s| s.face = face_asked.into());
+        let got = build_weld(&s, &[("tray", tray)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{what}: one fill");
+        about(what, &got, want, 0.003);
+        let near = |x: f64, want: f64| (x - want).abs() < 1e-3;
+        let told_wide = |n: &WeldNotice| matches!(n, WeldNotice::WideCornerCut { past, sheet } if near(*past, 5.0) && near(*sheet, 4.0));
+        let wide = got.notices.iter().any(told_wide);
+        assert_eq!(wide, x == 14.0, "{what}: {:?}", got.notices);
+        assert!(!got.notices.contains(&WeldNotice::CornerFaceFlush), "{what}: {:?}", got.notices);
+        if x == 14.0 {
+            assert!(holds(&got, [12.0, 12.0, 0.1]) && !holds(&got, [12.0, 12.0, 4.5]), "{what}: the base flat, as thick as the sheet");
+        }
+    }
+}
+
+/// W112, corners edited after they were folded, on SM10's sheet (4 thick, bends 5 inside and 9 outside, z 9 the walls'
+/// start): 402.67 mm3 at the corner itself, 43.98 mm2 a bend's section, 26.80 of it beyond 5 from the wall's outside:
+/// - one wall cut back to 14 and 5 deep, up to z 20: 402.67 + 5 x 26.80, and the walls down to where they end over it,
+///   9.86 x 4 x 11 and 0.86 x 4 x 11, 1008.33, by the bends' ends or by a click on the wall over the bend alone;
+/// - the front wall alone cut back to 20 over its bend: 402.67 + 15.86 x 4 x 11 = 1100.51;
+/// - 14 square, and the base alone cut on to 20 along the bend: 942.49 + 6 x 5 x 4 = 1062.49;
+/// - an L drawn on the plan, 14 square and on to 20 along one wall: 942.49 + 6 x 26.80 = 1103.27; under a crown of 1 at the
+///   corner 1179.6, a dip 1035.4 (integrated on a grid);
+/// - a round of 16 about (7, 7) up to z 20: 944.93 and what it takes of both walls, 2 x 11 x 16.224, 1301.87;
+/// - six walls drawn by hand, the middle one picked alone: 402.67 + 10 x 43.98 + 4 x 41 = 1006.49;
+/// - the 14 square of a tray of lips with its outside edges broken 0.5: 942.49, 10 x 0.125 and a corner of 0.0417 in the base,
+///   and over each bend 0.125 x 8.8333 x pi/2 (Pappus), 947.25;
+/// - a hole of 3 joined to it in one bend's end, 22.92 more, 965.41, and one beside it, which stays open.
+///   Under walls with an open seam between them the flat face runs straight from wall to wall (W848): 51.39 less where they end 4.14
+///   from the sharp corner, 6 x 9² / 2 - 5³ / 3 = 201.33 less where they end at the bends' ends.
+#[test]
+fn a_corner_edited_after_is_filled_as_if_not_cut_f112f() {
+    use solidcraft_kernel::api::{Loop2, Plane, Region2, Vec2, Vec3};
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let cut = |a: &Body, tool: &Body| op(a, tool, BoolOp::Cut);
+    let folded = |wall: f64| {
+        let bend = |side: bool| bend_to_a_corner(side, [9.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, wall], 0.0);
+        op(&op(&block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), &bend(false), BoolOp::Union), &bend(true), BoolOp::Union)
+    };
+    let hole = |x: f64, y: f64, r: f64, top: f64| solidcraft_kernel::cylinder([x, y, -1.0].into(), UP.into(), r, top + 1.0).unwrap();
+    let to = |x: f64, y: f64, z: f64| block([-1.0; 3], [x, y, z]);
+    let k = 9.0 - 7.0 * std::f64::consts::FRAC_1_SQRT_2;
+
+    let (whole, lips) = (folded(20.0), folded(0.0));
+    let walls =
+        op(&op(&lips, &block([4.14, 0.0, 9.0], [49.0, 4.0, 40.0]), BoolOp::Union), &block([0.0, 4.14, 9.0], [4.0, 49.0, 40.0]), BoolOp::Union);
+    let one_wall = cut(&walls, &to(14.0, 5.0, 20.0));
+    let square = cut(&lips, &to(14.0, 14.0, 9.0));
+    let over_its_bend = cut(&walls, &block([4.07, -1.0, 9.0], [20.0, 4.07, 20.0]));
+    let base_alone = cut(&square, &block([9.0, 9.0, -1.0], [20.0, 14.0, 5.0]));
+    let in_an_l = cut(&square, &to(20.0, 5.0, 9.0));
+    let round = cut(&whole, &hole(7.0, 7.0, 8.0, 20.0));
+    let by_hand = {
+        let outline = [[-1.0, -1.0], [14.0, -1.0], [14.0, 10.0], [16.0, 12.0], [16.0, 16.0], [12.0, 16.0], [10.0, 14.0], [-1.0, 14.0]];
+        let frame = Plane { origin: Vec3::new(0.0, 0.0, 0.0), x: Vec3::new(1.0, 0.0, 0.0), y: Vec3::new(0.0, 1.0, 0.0) };
+        let outer = Loop2::polygon(&outline.map(|[x, y]| Vec2::new(x, y)));
+        cut(&lips, &solidcraft_kernel::extrude_planar_regions(&frame, &[Region2 { outer, holes: Vec::new() }], -1.0, 9.0).unwrap())
+    };
+    let broken = {
+        let o = 9.0 - 9.0 * std::f64::consts::FRAC_1_SQRT_2;
+        let edges = [[14.0, o, o], [o, 14.0, o], [14.0, 11.5, 0.0], [11.5, 14.0, 0.0]].map(Vec3::from);
+        solidcraft_kernel::chamfer(&cut(&lips, &to(14.0, 14.0, 10.0)), &edges, 0.5).unwrap()
+    };
+    let holed = cut(&cut(&square, &hole(14.0, 3.0, 1.5, 9.0)), &hole(25.0, 3.0, 1.5, 9.0));
+
+    let ends = |x: f64, y: f64| vec![[x, 2.0, 6.0], [2.0, y, 6.0]];
+    for (what, tray, picks, shape, want) in [
+        ("one wall", &one_wall, ends(14.0, 9.0), "flat", 1008.33 - 51.39),
+        ("one wall, by its cut end", &one_wall, vec![[14.0, 2.0, 15.0]], "flat", 1008.33 - 51.39),
+        ("a wall over its bend", &over_its_bend, ends(9.0, 9.0), "flat", 1100.51 - 51.39),
+        ("the base alone", &base_alone, ends(14.0, 14.0), "flat", 1062.49),
+        ("an L", &in_an_l, ends(20.0, 14.0), "flat", 1103.27),
+        ("an L, one end", &in_an_l, vec![[14.0, k + 1.5, 4.0]], "flat", 1103.27),
+        ("an L, convex", &in_an_l, ends(20.0, 14.0), "convex", 1179.6),
+        ("an L, concave", &in_an_l, ends(20.0, 14.0), "concave", 1035.4),
+        ("a round up both walls", &round, vec![[7.0 + 8.0 * 0.8, 7.0 + 8.0 * 0.6, 2.0]], "flat", 1301.87 - 201.33),
+        ("drawn by hand", &by_hand, vec![[16.0, 14.0, 2.0]], "flat", 1006.49),
+        ("broken edges", &broken, vec![[14.0, k, k], [k, 14.0, k]], "flat", 947.25),
+        ("a hole joined to it", &holed, ends(14.0, 14.0), "flat", 965.41),
+    ] {
+        let line = picks.iter().map(|&p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+        let s = saved("edge", &[("h", 1.0)], vec![("line", line)], |s| s.face = shape.into());
+        let got = build_weld(&s, &[("tray", tray)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{what}: one fill, {:?}", got.notices);
+        about(what, &got, want, if shape == "flat" { 0.001 } else { 0.005 });
+        let shared = solidcraft_kernel::boolean(&got.bodies[0], tray, BoolOp::Intersect).unwrap();
+        assert!(shared.is_none_or(|b| b.volume_at(1e-9).unwrap() < 1e-3), "{what}: runs into its part");
+        assert!(!got.notices.contains(&WeldNotice::CornerFaceFlush), "{what}: {:?}", got.notices);
+        assert!(got.notices.iter().any(|n| matches!(n, WeldNotice::WideCornerCut { .. })), "{what}: {:?}", got.notices);
+        assert!(!holds(&got, [25.0, 3.0, 6.0]), "{what}: the hole beside it stays open");
+    }
+
+    // the seam over the wall that was cut runs on down to the bends, one body: its face straight from sheet edge to sheet edge,
+    // 8.560 mm2 x 31 more, and 51.39 less than flush in the corner (W822)
+    let line = [[14.0, 2.0, 6.0], [2.0, 9.0, 6.0], [4.14, 2.0, 30.0], [2.0, 4.14, 30.0]];
+    let line = line.map(|p| face("tray", one_wall.nearest_face(p.into()).unwrap().1, p)).to_vec();
+    let s = saved("edge", &[], vec![("line", line)], |s| s.face = "flat".into());
+    let got = build_weld(&s, &[("tray", &one_wall)]).unwrap();
+    assert_eq!(got.bodies.len(), 1, "with the seam: {:?}", got.notices);
+    about("with the seam", &got, 1008.33 + 265.36 - 51.39, 0.002);
+}
+
+/// W112, bends of unlike angle: sheet 2, both 4 outside, one turned 90 degrees and one 60, whose wall is carried on as high
+/// as the other bend goes. With the walls' open seam over it the corner has that seam's face (W962i), straight from sheet edge to sheet edge
+/// and flat inside. Integrated on a grid: 17.52 mm3 (38.83 flush), 37.86 under a round face 0.5 up.
+#[test]
+fn a_corner_between_bends_of_unlike_angle_is_filled_and_faced_f112f() {
+    let op = |a: &Body, b: &Body| solidcraft_kernel::boolean(a, b, BoolOp::Union).unwrap().unwrap();
+    let bend = |side: bool, turn: f64| bend_to_a_corner(side, [0.0, 0.0, 4.0], [1.0, 1.0], [2.0, 4.0], turn, [0.0, 3.0], 0.0);
+    let (square, sixty) = (TAU / 4.0, TAU / 6.0);
+    let tray = op(&op(&block([0.0; 3], [40.0, 40.0, 2.0]), &bend(false, square)), &bend(true, sixty));
+    let mid = |turn: f64| [-3.0 * (turn / 2.0).det_sin(), 4.0 - 3.0 * (turn / 2.0).det_cos()];
+    let ([y, z], [x, h]) = (mid(square), mid(sixty));
+    for (shape, want) in [("flat", 17.52), ("convex", 37.86)] {
+        let line = [[0.0, y, z], [x, 0.0, h]].map(|p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).to_vec();
+        let s = saved("edge", &[("h", 0.5)], vec![("line", line)], |s| s.face = shape.into());
+        let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{shape}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{shape}: one fill");
+        about(shape, &got, want, 0.005);
+        assert!(!got.notices.iter().any(|n| n.text().is_some_and(|t| t.contains("a face of its own"))), "{shape}: {:?}", got.notices);
+    }
+}
+
+/// W112 step 3, his answer of 24 Dec, returns turned outwards included: between unlike bends too the face runs out to
+/// nothing at the walls. Sheet 2, bends of 2 and 4 inside turned out at a box's rim, their ends 2.14 past its corner:
+/// 67.69 mm3 flush, 73.24 under a crown of 0.5 on the bends' inside, which stands out there. Integrated on a grid, which
+/// gives the 40.70 of two alike. It was left flush, told.
+#[test]
+fn a_face_is_laid_between_unlike_returns_turned_out_f112f() {
+    let op = |a: &Body, b: &Body| solidcraft_kernel::boolean(a, b, BoolOp::Union).unwrap().unwrap();
+    let front = bend_to_a_corner(false, [0.0, -2.0, 36.0], [-1.0, -1.0], [2.0, 4.0], TAU / 4.0, [6.0, 10.0], 2.14);
+    let side = bend_to_a_corner(true, [-4.0, 0.0, 34.0], [-1.0, -1.0], [4.0, 6.0], TAU / 4.0, [6.0, 10.0], 2.14);
+    let tray = op(&op(&block([0.0, 0.0, 24.0], [40.0, 40.0, 26.0]), &front), &side);
+    let (m, k) = (3.0 * std::f64::consts::FRAC_1_SQRT_2, 5.0 * std::f64::consts::FRAC_1_SQRT_2);
+    for (shape, want) in [("flat", 67.69), ("convex", 73.24)] {
+        let line = [[2.14, m - 2.0, 36.0 + m], [k - 4.0, 2.14, 34.0 + k]].map(|p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).to_vec();
+        let s = saved("edge", &[("h", 0.5)], vec![("line", line)], |s| s.face = shape.into());
+        let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{shape}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{shape}: one fill");
+        about(shape, &got, want, 0.005);
+        assert!(!got.notices.contains(&WeldNotice::CornerFaceFlush), "{shape}: {:?}", got.notices);
+    }
+}
+
+/// B1-6, B2-3, B49-4 and W112's "any pick": SM10's corner relief (sheet 4, bends 5 inside and 9 outside,
+/// walls 0.14 short of the corner, z 9 to 40) is filled whole, 2 (9³ - 5³) / 3 = 402.67 mm3 a corner with no walls over it and
+/// 51.39 less under the walls' open seam, whose flat face it has (W848),
+/// whichever of its edges are picked, one alone too, and at two corners in one weld. With the walls' ends
+/// picked as well, the seam above is one body with it. The edges gave 35 straight
+/// blocks, 37 % short.
+#[test]
+fn a_relief_corner_is_filled_whole_by_any_of_its_edges_or_with_the_seam_w355() {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let bend = |side: bool, wall: f64| bend_to_a_corner(side, [9.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, wall], 0.0);
+    let folded = |wall: f64| op(&op(&block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), &bend(false, wall), BoolOp::Union), &bend(true, wall), BoolOp::Union);
+    let floor = folded(0.0);
+    let front = block([4.14, 0.0, 9.0], [49.0, 4.0, 40.0]);
+    let tray = op(&op(&floor, &front, BoolOp::Union), &block([0.0, 4.14, 9.0], [4.0, 49.0, 40.0]), BoolOp::Union);
+    let on_face = |p: [f64; 3]| face("tray", tray.nearest_face(p.into()).unwrap().1, p);
+    let on_edge = |p: [f64; 3]| edge_pick("tray", tray.nearest_edge(p.into(), 1e-2).unwrap().unwrap().0, p);
+    // halfway round the bends' ends: the middle of the sheet, its outside and its inside
+    let round = |r: f64| 9.0 - r * std::f64::consts::FRAC_1_SQRT_2;
+    let (k, out, inn) = (round(7.0), round(9.0), round(5.0));
+    let ends = || vec![on_face([9.0, k, k]), on_face([k, 9.0, k])];
+    let seam = || vec![on_face([4.14, 2.0, 25.0]), on_face([2.0, 4.14, 25.0])];
+    let (flush, corner) = (402.6667, 402.6667 - 51.386);
+    for (what, kind, line, want) in [
+        ("outer edges", "edge", vec![on_edge([9.0, out, out]), on_edge([out, 9.0, out])], corner),
+        ("outer edges", "fillet", vec![on_edge([9.0, out, out]), on_edge([out, 9.0, out])], corner),
+        ("inner edges", "edge", vec![on_edge([9.0, inn, inn]), on_edge([inn, 9.0, inn])], corner),
+        ("the edge the ends meet in", "fillet", vec![on_edge([9.0, 9.0, 2.0])], corner),
+        ("one end", "edge", vec![on_face([9.0, k, k])], corner),
+        // (one weld, its face straight from sheet edge to sheet edge all the way, W822)
+        ("both ends and the seam", "edge", [ends(), seam()].concat(), 616.64),
+        ("the seam, then both ends", "edge", [seam(), ends()].concat(), 616.64),
+    ] {
+        let size: &[(&str, f64)] = if kind == "fillet" { &[("z", 4.0)] } else { &[] };
+        let s = saved(kind, size, vec![("line", line)], |s| s.face = "flat".into());
+        let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{what}, {kind}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{what}, {kind}: one body, {:?}", got.notices);
+        about(&format!("{what}, {kind}"), &got, want, 0.003);
+    }
+    // two corners: the floor with a second front bend at its far side, the ends of all four bends
+    let far = bend_to_a_corner(false, [9.0, 49.0, 9.0], [-1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 0.0], 0.0);
+    let both = op(&folded(0.0), &far, BoolOp::Union);
+    let on = |p: [f64; 3]| face("tray", both.nearest_face(p.into()).unwrap().1, p);
+    let line = vec![on([9.0, k, k]), on([k, 9.0, k]), on([9.0, 58.0 - k, k]), on([k, 49.0, k])];
+    let s = saved("edge", &[], vec![("line", line)], |s| s.face = "flat".into());
+    let got = build_weld(&s, &[("tray", &both)]).unwrap();
+    assert_eq!(got.bodies.len(), 2, "a fill at each corner: {:?}", got.notices);
+    about("two corners", &got, 2.0 * flush, 0.003);
+}
+
+/// W611: a butt weld with partial penetration in a corner's cutout with no seam over it lies level with the skin on the side clicked
+/// (AlexanderMech, 24 Dec: "depends where you click"; under an open seam always from the root, 26 Dec, W962h). It filled the whole corner, 402.67 mm3, without a word. By hand on
+/// SM10's corner (sheet 4, bends 5 inside and 9 outside), 2 deep: inside 2 (7³ - 5³) / 3 = 145.33, outside
+/// 2 (9³ - 7³) / 3 = 257.33, a crown of 0.5 there 294.39 (the bow of the F2 test, integrated). Both 1 deep 60.67 and
+/// 144.67; both 2 deep meet, all of it. The cutout 5 past the bends: 5 more of each bend's quarter ring and 5 x 5 x 2 of
+/// the base; under walls over the bends, clicked on either side, 2 up from the root: a layer of 2 √2, 236.51 + 284.98 + 70.71 flush, less
+/// 2/3 x 7.83 x 7.83² / 2 = 159.92 outside its flat face and 10/3 x 5² / 2 = 41.67 more inside, 473.94.
+/// Returns turned out (sheet 2, 0.14 clear) clicked in the middle of the sheet: 1 deep on the walls' inside, the
+/// bends' outside, 2 (4.14 x 7π/4 - 37/3) = 20.855, told. The side saved with the weld goes before its points, which the
+/// part may have left since, in a mirrored part too. 4 deep, clicked inside: the crown stands on the outside, 37.052, told.
+#[test]
+fn a_partial_butt_weld_in_a_corner_s_cutout_lies_on_the_side_clicked_w611() {
+    type Edit = fn(&mut WeldSettings);
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let asked = |tray: &Body, line: &[[f64; 3]], size: &[(&str, f64)], edit: Edit| {
+        let line = line.iter().map(|&p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+        saved("butt", size, vec![("groove", line)], |s| {
+            (s.face, s.penetration) = ("flat".into(), "partial".into());
+            edit(s);
+        })
+    };
+    let told = |got: &super::BuiltWeld, words: &str| got.notices.iter().any(|n| n.text().is_some_and(|t| t.contains(words)));
+    let weld = |what: &str, tray: &Body, line: &[[f64; 3]], size: &[(&str, f64)], edit: Edit| {
+        let got = build_weld(&asked(tray, line, size, edit), &[("tray", tray)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(!got.notices.contains(&WeldNotice::CornerFaceFlush), "{what}: {:?}", got.notices);
+        got
+    };
+    let bend = |side: bool, wall: f64| bend_to_a_corner(side, [9.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, wall], 0.0);
+    let folded = |wall: f64| op(&op(&block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), &bend(false, wall), BoolOp::Union), &bend(true, wall), BoolOp::Union);
+    let tray = op(&folded(0.0), &block([4.14, 0.0, 9.0], [49.0, 4.0, 40.0]), BoolOp::Union);
+    let tray = op(&tray, &block([0.0, 4.14, 9.0], [4.0, 49.0, 40.0]), BoolOp::Union);
+    let c = std::f64::consts::FRAC_1_SQRT_2;
+    // halfway round the ends of both bends, `r` from their axes: 5 the inner skin, 9 the outer one
+    let on = |r: f64| 9.0 - r * c;
+    let (front, side) = (|r: f64| [9.0, on(r), on(r)], |r: f64| [on(r), 9.0, on(r)]);
+    let deep = [("s", 2.0)];
+    let (inside, outside, whole) = (145.333, 257.333, 402.667);
+    let other: Edit = |s| s.side = "other".into();
+    let cases: [(&str, Vec<[f64; 3]>, Edit, f64, f64); 8] = [
+        ("inside", vec![front(5.5), side(5.5)], |_| {}, inside, 2.0),
+        ("outside", vec![front(8.5), side(8.5)], |_| {}, outside, 0.0),
+        ("one end, inside", vec![front(6.0)], |_| {}, inside, 2.0),
+        ("one end, outside", vec![side(8.0)], |_| {}, outside, 0.0),
+        ("inside first", vec![front(5.5), side(8.5)], |_| {}, inside, 2.0),
+        ("outside first", vec![side(8.5), front(5.5)], |_| {}, outside, 0.0),
+        ("inside, Other side", vec![front(5.5), side(5.5)], other, outside, 0.0),
+        ("outside, Other side", vec![front(8.5), side(8.5)], other, inside, 2.0),
+    ];
+    for (what, line, edit, want, low) in cases {
+        let got = weld(what, &tray, &line, &deep, edit);
+        assert_eq!(got.bodies.len(), 1, "{what}: {:?}", got.notices);
+        about(what, &got, want, 0.001);
+        let r = got.bodies[0].exact_bounds().unwrap();
+        assert!([r.min.x, r.min.y, r.min.z].iter().all(|at| (at - low).abs() < 1e-3), "{what}: {r:?}");
+        assert!(!told(&got, "do not tell") && !told(&got, "right through"), "{what}: {:?}", got.notices);
+        // the symbol points from the side clicked, whichever side the weld is on
+        let s = asked(&tray, &line, &deep, edit);
+        let tie = crate::weld_symbol_place::weld_tie(&s, &[("tray", &tray)]).unwrap().unwrap();
+        let out = if line[0].iter().any(|&x| x < on(7.0) - 1e-9) { -1.0 } else { 1.0 };
+        assert!(tie.side[2] * out > 0.5, "{what}: from {:?}", tie.side);
+        let symbol = s.symbol().unwrap();
+        let sides = (symbol.arrow_side.is_some(), symbol.other_side.is_some());
+        assert_eq!(sides, if what.ends_with("Other side") { (false, true) } else { (true, false) }, "{what}");
+    }
+    // saved: that side, and the arrow from it, though the point lies nearer to the other skin now
+    let mirrored = [[-1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+    let mirrored = solidcraft_kernel::transform_matrix(&tray, mirrored).unwrap();
+    let flipped = |[x, y, z]: [f64; 3]| [-x, y, z];
+    let kept_in: Edit = |s| s.corner_sides = vec!["inside".into()];
+    let kept_out: Edit = |s| s.corner_sides = vec!["outside".into()];
+    let kept_in_other: Edit = |s| (s.corner_sides, s.side) = (vec!["inside".into()], "other".into());
+    for (what, body, at, edit, want, up) in [
+        ("saved inside", &tray, front(8.5), kept_in, inside, 1.0),
+        ("saved outside", &tray, side(5.5), kept_out, outside, -1.0),
+        ("saved inside, Other side", &tray, front(8.5), kept_in_other, outside, 1.0),
+        ("saved inside, mirrored", &mirrored, flipped(front(8.5)), kept_in, inside, 1.0),
+        ("saved outside, mirrored", &mirrored, flipped(front(5.5)), kept_out, outside, -1.0),
+    ] {
+        about(what, &weld(what, body, &[at], &deep, edit), want, 0.001);
+        let tie = crate::weld_symbol_place::weld_tie(&asked(body, &[at], &deep, edit), &[("tray", body)]).unwrap().unwrap();
+        assert!(tie.side[2] * up > 0.5, "{what}: from {:?}", tie.side);
+    }
+    // what is saved: as clicked, and in an edit as it was until clicked anew
+    let parts = [("tray", &tray)];
+    let picked = |line: &[[f64; 3]]| asked(&tray, line, &deep, |_| {});
+    assert_eq!(super::corner_sides(&picked(&[front(5.5)]), &parts), ["inside"]);
+    assert_eq!(super::corner_sides(&picked(&[side(8.5), front(5.5)]), &parts), ["outside", "inside"]);
+    assert!(super::corner_sides(&asked(&tray, &[front(5.5)], &[("h", 1.0)], |s| s.penetration = "full".into()), &parts).is_empty());
+    let was = [asked(&tray, &[front(8.5)], &deep, kept_in)];
+    let edited = |line: &[[f64; 3]]| super::corner_sides_kept(&picked(line), &was, &parts);
+    assert_eq!(edited(&[front(8.5)]), ["inside"]);
+    assert_eq!(edited(&[front(8.4)]), ["outside"]);
+    assert_eq!(edited(&[front(8.5), side(8.5)]), ["outside", "outside"]);
+
+    // the bends' ends one face each with their walls' ends, 31 high: a move has put both points up on the walls, nearer
+    // to the outside. The side stays, in an edit too; one end clicked anew sets it for both
+    let strip = folded(31.0);
+    let up = [[9.0, 1.8, 30.0], [1.8, 9.0, 30.0]];
+    let kept_both: Edit = |s| s.corner_sides = vec!["inside".into(), "inside".into()];
+    about("up on the walls", &weld("up on the walls", &strip, &up, &deep, kept_both), inside, 0.001);
+    let was = [asked(&strip, &up, &deep, kept_both)];
+    let edited = |line: &[[f64; 3]]| super::corner_sides_kept(&asked(&strip, line, &[("s", 2.5)], |_| {}), &was, &[("tray", &strip)]);
+    assert_eq!(edited(&up), ["inside", "inside"]);
+    assert_eq!(edited(&[up[0], side(8.5)]), ["outside", "outside"]);
+
+    // two corners in one weld, the tray and its mirror image beyond x 49: each on the side of its own pick
+    let beyond = [[-1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [98.0, 0.0, 0.0, 1.0]];
+    let long = op(&folded(10.0), &solidcraft_kernel::transform_matrix(&folded(10.0), beyond).unwrap(), BoolOp::Union);
+    let there = |[x, y, z]: [f64; 3]| [98.0 - x, y, z];
+    let in_and_out: Edit = |s| s.corner_sides = vec!["inside".into(), "outside".into()];
+    let clicked = [front(5.5), there(front(8.5))];
+    assert_eq!(super::corner_sides(&asked(&long, &clicked, &deep, |_| {}), &[("tray", &long)]), ["inside", "outside"]);
+    for (what, line, edit) in [("two corners", clicked, (|_| {}) as Edit), ("two corners, saved", [front(8.5), there(front(5.5))], in_and_out)] {
+        let got = weld(what, &long, &line, &deep, edit);
+        let laid: Vec<f64> = got.bodies.iter().map(|b| b.volume_at(1e-9).unwrap()).collect();
+        assert!(laid.len() == 2 && (laid[0] - inside).abs() < 0.2 && (laid[1] - outside).abs() < 0.3, "{what}: {laid:?}");
+    }
+    // the outer corner picked first, and both points of the inner one up on its walls: read apart, it keeps its own side
+    let tall = op(&strip, &solidcraft_kernel::transform_matrix(&strip, beyond).unwrap(), BoolOp::Union);
+    let words: Edit = |s| s.corner_sides = vec!["outside".into(), "inside".into(), "inside".into()];
+    let got = weld("one up on the walls", &tall, &[there(front(8.5)), up[0], up[1]], &deep, words);
+    let laid: Vec<f64> = got.bodies.iter().map(|b| b.volume_at(1e-9).unwrap()).collect();
+    assert!(laid.len() == 2 && (laid[0] - outside).abs() < 0.3 && (laid[1] - inside).abs() < 0.2, "one up on the walls: {laid:?}");
+
+    let out = [front(8.5), side(8.5)];
+    about("a crown", &weld("a crown", &tray, &out, &[("s", 2.0), ("h", 0.5)], |s| s.face = "convex".into()), 294.385, 0.003);
+    let flat = weld("a crown inside", &tray, &[front(5.5), side(5.5)], &[("s", 2.0), ("h", 0.5)], |s| s.face = "convex".into());
+    about("a crown inside", &flat, inside, 0.001);
+    assert!(told(&flat, "On the inside of this corner the weld is drawn flat"), "{:?}", flat.notices);
+    let all = weld("4 deep", &tray, &out, &[("s", 4.0)], |_| {});
+    about("4 deep", &all, whole, 0.001);
+    assert!(told(&all, "goes right through"), "{:?}", all.notices);
+
+    for (what, line, inner) in [("4 deep, a crown, inside", [front(5.5), side(5.5)], true), ("4 deep, a crown, outside", out, false)] {
+        let got = weld(what, &tray, &line, &[("s", 4.0), ("h", 0.5)], |s| s.face = "convex".into());
+        about(what, &got, whole + 37.052, 0.003);
+        assert_eq!(told(&got, "a raised or hollow face is laid on its outside only"), inner, "{what}: {:?}", got.notices);
+    }
+
+    let both = weld("both, 1 deep", &tray, &out, &[("s", 1.0)], |s| s.both_sides = true);
+    let laid: Vec<f64> = both.bodies.iter().map(|b| b.volume_at(1e-9).unwrap()).collect();
+    assert!(laid.len() == 2 && (laid[0] - 144.667).abs() < 0.2 && (laid[1] - 60.667).abs() < 0.1, "the side clicked first: {laid:?}");
+    let met = weld("both, 2 deep", &tray, &out, &deep, |s| s.both_sides = true);
+    about("both, 2 deep", &met, whole, 0.001);
+    assert!(met.bodies.len() == 1 && told(&met, "Both sides 2.00 mm deep meet"), "{:?}", met.notices);
+    let (ends, seam) = (vec![front(5.5), side(5.5)], vec![[4.14, 2.0, 25.0], [2.0, 4.14, 25.0]]);
+    let got = weld("with the seam", &tray, &[ends, seam].concat(), &deep, |_| {});
+    assert_eq!(got.bodies.len(), 1, "with the seam: {:?}", got.notices);
+    about("with the seam", &got, inside + 2.0 * (0.14 * 2.0_f64.sqrt() + 2.0) * 31.0, 0.003);
+
+    // the cutout's own wall in the base, x 14, half a millimetre under one skin and the other
+    let wide = op(&folded(10.0), &block([-1.0; 3], [14.0, 14.0, 9.0]), BoolOp::Cut);
+    for (what, z, want) in [("its wall, inside", 3.5, 383.829), ("its wall, outside", 0.5, 558.661)] {
+        let got = weld(what, &wide, &[[14.0, 11.5, z]], &deep, |_| {});
+        about(what, &got, want, 0.001);
+        assert!(holds(&got, [12.0, 12.0, z]) && !holds(&got, [12.0, 12.0, 4.0 - z]), "{what}: that half of the base");
+    }
+
+    let arm = |side: bool| {
+        let at = if side { [-2.0, 0.0, 36.0] } else { [0.0, -2.0, 36.0] };
+        bend_to_a_corner(side, at, [-1.0, -1.0], [2.0, 4.0], TAU / 4.0, [6.0, 10.0], 2.14)
+    };
+    let returns = op(&op(&block([0.0, 0.0, 24.0], [40.0, 40.0, 26.0]), &arm(false), BoolOp::Union), &arm(true), BoolOp::Union);
+    let at = |x: f64, r: f64| [x, r * c - 2.0, 36.0 + r * c];
+    let line = [at(2.14, 3.0), [3.0 * c - 2.0, 2.14, 36.0 + 3.0 * c]];
+    let got = weld("returns turned out", &returns, &line, &[("s", 1.0)], |_| {});
+    about("returns turned out", &got, 20.855, 0.002);
+    assert!(holds(&got, at(2.0, 3.5)) && !holds(&got, at(2.0, 2.5)), "on the bends' outside, the walls' inside");
+    assert!(told(&got, "level with its inside"), "{:?}", got.notices);
+    assert_eq!(super::corner_sides(&asked(&returns, &line, &[("s", 1.0)], |_| {}), &[("tray", &returns)]), ["middle", "middle"]);
+}
+
+
+/// W112, one wall of the cutout: the same corner cut by a round hole 16 wide about (7, 7), whose one
+/// wall is the end of both bends: picked alone, 402.67, twice what it takes of a bend (225.93) and 90.41 of
+/// the base (integrated), 944.93 mm3. Lengths saved on it are told as not laid, not as a fillet's own (B2-7).
+#[test]
+fn a_round_cutout_s_one_wall_names_its_corner_w355() {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let bend = |side: bool| bend_to_a_corner(side, [9.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 10.0], 0.0);
+    let whole = op(&op(&block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), &bend(false), BoolOp::Union), &bend(true), BoolOp::Union);
+    let hole = solidcraft_kernel::cylinder([7.0, 7.0, -1.0].into(), [0.0, 0.0, 1.0].into(), 8.0, 10.0).unwrap();
+    let tray = op(&whole, &hole, BoolOp::Cut);
+    let q = 7.0 + 8.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let p = [q, q, 2.0];
+    let line = vec![face("tray", tray.nearest_face(p.into()).unwrap().1, p)];
+    let s = saved("fillet", &[("z", 4.0)], vec![("line", line)], |s| {
+        s.face = "flat".into();
+        s.spans = Some(WeldSpans { count: 2, length_mm: 1.0, pitch_mm: 2.0 });
+    });
+    let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(got.bodies.len(), 1, "one fill: {:?}", got.notices);
+    about("round cutout", &got, 944.93, 0.003);
+    let told: Vec<String> = got.notices.iter().map(ToString::to_string).collect();
+    assert!(got.notices.contains(&WeldNotice::SpansNotShown) && !told.iter().any(|t| t.contains("only a fillet")), "{told:?}");
+}
+
+/// W112 step 3: the face over corners that are not plain, as asked and with nothing told as left flush.
+/// Returns turned out bow on the bends' inside, which stands out there: 40.70 flush, 44.23 mm3 under a crown of
+/// 0.5; the round cutout of 16 (944.93 flush) 1076.87 under a crown of 1 (both the bow of the F2 test from
+/// where each bend really ends, integrated). With the walls' ends picked too, corner and seam are one weld under one face, 1 higher in
+/// its middle than the round between the sheets' edges (W822): 919.59 mm3, 4.86 √2 + 5.14 from the axes' crossing straight out.
+#[test]
+fn a_face_is_laid_on_every_corner_and_its_seam_w480() {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let on = |tray: &Body, p: [f64; 3]| face("tray", tray.nearest_face(p.into()).unwrap().1, p);
+    let weld = |what: &str, tray: &Body, line: Vec<WeldPick>, h: f64| {
+        let s = saved("edge", &[("h", h)], vec![("line", line)], |s| s.face = "convex".into());
+        let got = build_weld(&s, &[("tray", tray)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{what}: one body, {:?}", got.notices);
+        assert!(!got.notices.contains(&WeldNotice::CornerFaceFlush), "{what}: {:?}", got.notices);
+        got
+    };
+    let turned_out = |side: bool| {
+        let at = if side { [-2.0, 0.0, 36.0] } else { [0.0, -2.0, 36.0] };
+        bend_to_a_corner(side, at, [-1.0, -1.0], [2.0, 4.0], TAU / 4.0, [6.0, 10.0], 2.14)
+    };
+    let returns = op(&op(&block([0.0, 0.0, 24.0], [40.0, 40.0, 26.0]), &turned_out(false), BoolOp::Union), &turned_out(true), BoolOp::Union);
+    let m = 3.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let line = vec![on(&returns, [2.14, m - 2.0, 36.0 + m]), on(&returns, [m - 2.0, 2.14, 36.0 + m])];
+    about("returns turned out", &weld("returns turned out", &returns, line, 0.5), 44.232, 0.01);
+
+    let bend = |side: bool, wall: f64| bend_to_a_corner(side, [9.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, wall], 0.0);
+    let folded = |wall: f64| op(&op(&block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), &bend(false, wall), BoolOp::Union), &bend(true, wall), BoolOp::Union);
+    let hole = solidcraft_kernel::cylinder([7.0, 7.0, -1.0].into(), [0.0, 0.0, 1.0].into(), 8.0, 10.0).unwrap();
+    let round = op(&folded(0.0), &hole, BoolOp::Cut);
+    let q = 7.0 + 8.0 * std::f64::consts::FRAC_1_SQRT_2;
+    about("round cutout", &weld("round cutout", &round, vec![on(&round, [q, q, 2.0])], 1.0), 1076.87, 0.01);
+
+    let walls = op(&folded(0.0), &block([4.14, 0.0, 9.0], [49.0, 4.0, 40.0]), BoolOp::Union);
+    let tray = op(&walls, &block([0.0, 4.14, 9.0], [4.0, 49.0, 40.0]), BoolOp::Union);
+    let k = 9.0 - 7.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let line = [[9.0, k, k], [k, 9.0, k], [4.14, 2.0, 25.0], [2.0, 4.14, 25.0]].map(|p| on(&tray, p)).to_vec();
+    let both = weld("corner and seam", &tray, line, 1.0);
+    about("corner and seam", &both, 919.59, 0.002);
+    let r = both.bodies[0].exact_bounds().unwrap();
+    assert!(r.min.z.abs() < 3e-3 && r.max.z > 39.99, "from the foot up to the rim: {r:?}");
+}
+
+
+/// The corner alone clicked, or the walls' ends alone (W848): each is its part of the weld of both, with the same section where they
+/// meet at z 9, in every type. Flat 351.28 in the corner and 8.560 x 31 = 265.36 up the seam, Convex 380.63 and 417.00; the rip in lengths
+/// too, 20 of it 171.2.
+#[test]
+fn a_corner_or_its_seam_clicked_alone_has_the_face_of_both_w848() {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let bend = |side: bool| bend_to_a_corner(side, [9.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 0.0], 0.0);
+    let floor = op(&op(&block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), &bend(false), BoolOp::Union), &bend(true), BoolOp::Union);
+    let tray = op(&floor, &block([4.14, 0.0, 9.0], [49.0, 4.0, 40.0]), BoolOp::Union);
+    let tray = op(&tray, &block([0.0, 4.14, 9.0], [4.0, 49.0, 40.0]), BoolOp::Union);
+    let on = |p: [f64; 3]| face("tray", tray.nearest_face(p.into()).unwrap().1, p);
+    let c = std::f64::consts::FRAC_1_SQRT_2;
+    let k = 9.0 - 7.0 * c;
+    let (corner, one_end, rip) = (vec![[9.0, k, k], [k, 9.0, k]], vec![[9.0, k, k]], vec![[2.0, 4.14, 25.0], [4.14, 2.0, 25.0]]);
+    let from = |z: f64| [0.01 - 20.0 * c, -0.01 - 20.0 * c, z];
+    let tip = |bead: &Body, z: f64| 20.0 + 9.0 / c - bead.face_hits_by_ray(from(z), [c, c, 0.0]).unwrap()[0].distance;
+    for (kind, group) in [("edge", "line"), ("butt", "groove"), ("fillet", "line")] {
+        for (shape, middle, low, up) in [("flat", 13.86 * c, 351.28, 265.36), ("convex", 4.86 / c + 4.14, 380.63, 417.00)] {
+            for (what, picks, z, want) in [("corner", &corner, 8.99, low), ("one end", &one_end, 8.99, low), ("rip", &rip, 9.01, up)] {
+                let what = format!("{kind}, {shape}, {what}");
+                let size: &[(&str, f64)] = if kind == "fillet" { &[("z", 4.0)] } else { &[] };
+                let s = saved(kind, size, vec![(group, picks.iter().map(|&p| on(p)).collect())], |s| s.face = shape.into());
+                let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(got.bodies.len(), 1, "{what}: {:?}", got.notices);
+                about(&what, &got, want, 0.002);
+                let out = tip(&got.bodies[0], z);
+                assert!((out - middle).abs() < 6e-3, "{what}: where the two meet its middle is {out} out for {middle}");
+            }
+        }
+    }
+    let s = saved("edge", &[], vec![("line", rip.into_iter().map(on).collect())], |s| {
+        s.face = "flat".into();
+        s.extent = Some([5.0, 20.0]);
+    });
+    about("the rip, 20 of it", &build_weld(&s, &[("tray", &tray)]).unwrap(), 171.2, 0.002);
+    // the gap between the walls' ends is told as before: 3 of the 4 mm an edge weld bridges on this sheet, and 4.5, more than that
+    for (at, told) in [(7.0, "3.00"), (8.5, "The walls' ends stand 4.50 mm off each other")] {
+        let tray = op(&floor, &block([at, 0.0, 9.0], [49.0, 4.0, 40.0]), BoolOp::Union);
+        let tray = op(&tray, &block([0.0, at, 9.0], [4.0, 49.0, 40.0]), BoolOp::Union);
+        let line = [[at, 2.0, 25.0], [2.0, at, 25.0]].map(|p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).to_vec();
+        let got = build_weld(&saved("edge", &[], vec![("line", line)], |s| s.face = "flat".into()), &[("tray", &tray)]).unwrap();
+        assert!(got.notices.iter().any(|n| n.to_string().contains(told)), "{at}: {:?}", got.notices);
+    }
+}
+
+/// The same with the walls' ends 7 from the sharp corner, 2 from the crossing, where flush and sharp the inside corner stood 3 out:
+/// straight across it, metal is left everywhere. Up the seam 7² / 2 - 3² / 2 = 20 mm2 under the flat face, which is 4 / √2 of it all the
+/// way, 33.984 under the round, 16.693 under a hollow of 0.5 (the least left, 2.33), 35.409 blended. Round the bends 402.667 - 6 x 24.5 +
+/// 2/3 x 5 x 4.5 = 270.67 for the flat one (0.005 less: the flat runs straight for the last 15 degrees), 354.57, 250.82 and 363.12. The
+/// flat's middle lies at 9 - 7 / 2 = 5.5 up the seam and at 9 - 7 / 4 = 7.25 at 60 degrees round the bends.
+#[test]
+fn a_corner_s_weld_is_flat_inside_between_walls_far_apart_w822() {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let bend = |side: bool| bend_to_a_corner(side, [9.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 0.0], 0.0);
+    let floor = op(&op(&block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), &bend(false), BoolOp::Union), &bend(true), BoolOp::Union);
+    let tray = op(&floor, &block([7.0, 0.0, 9.0], [49.0, 4.0, 40.0]), BoolOp::Union);
+    let tray = op(&tray, &block([0.0, 7.0, 9.0], [4.0, 49.0, 40.0]), BoolOp::Union);
+    let k = 9.0 - 7.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let line = [[9.0, k, k], [k, 9.0, k], [7.0, 2.0, 25.0], [2.0, 7.0, 25.0]];
+    let line: Vec<WeldPick> = line.into_iter().map(|p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+    for (shape, want) in [("flat", 890.66), ("convex", 1408.09), ("concave", 768.32), ("blended", 1460.81)] {
+        let size: &[(&str, f64)] = if shape == "concave" { &[("h", 0.5)] } else { &[] };
+        let s = saved("edge", size, vec![("line", line.clone())], |s| {
+            s.face = if shape == "blended" { "convex".into() } else { shape.into() };
+            s.blend_toes = shape == "blended";
+        });
+        let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{shape}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{shape}: {:?}", got.notices);
+        about(shape, &got, want, 0.002);
+        // (in the middle, near the one end, and round the bends: the last coordinate is how high)
+        for ([x, y], to, z) in [([5.45, 5.45], [5.55, 5.55], 25.0), ([6.9, 4.05], [6.9, 4.15], 25.0), ([7.2, 7.2], [7.3, 7.3], 4.6699)] {
+            let (metal, clear) = ([x, y, z], [to[0], to[1], z]);
+            assert!(holds(&got, metal) && !holds(&got, clear), "{shape}: straight inside at {metal:?}, {:?}", got.notices);
+        }
+    }
+}
+
+/// Walls that end 4.14 and 5.14 from the sharp corner: the face runs between the points 4.14 from it on both, 616.30 of the flat one
+/// flush inside, and the farther wall made up flush to there, 1 x 4 x 31 = 124 more, and it is told. Inside it runs straight between
+/// the sheets' own edges, 1.14 and 0.14 from the inside corner: 1.14 x 0.14 / 2 x 31 = 2.47 more, and 1.14 x 0.14 x 5 / 3 = 0.27 round
+/// the bends.
+#[test]
+fn a_corner_s_seam_between_walls_that_end_unlike_is_made_up_flush_w822() {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let bend = |side: bool| bend_to_a_corner(side, [9.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 0.0], 0.0);
+    let floor = op(&op(&block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), &bend(false), BoolOp::Union), &bend(true), BoolOp::Union);
+    let tray = op(&floor, &block([5.14, 0.0, 9.0], [49.0, 4.0, 40.0]), BoolOp::Union);
+    let tray = op(&tray, &block([0.0, 4.14, 9.0], [4.0, 49.0, 40.0]), BoolOp::Union);
+    let k = 9.0 - 7.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let line = [[9.0, k, k], [k, 9.0, k], [5.14, 2.0, 25.0], [2.0, 4.14, 25.0]];
+    let line = line.into_iter().map(|p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+    let s = saved("edge", &[], vec![("line", line)], |s| s.face = "flat".into());
+    let got = build_weld(&s, &[("tray", &tray)]).unwrap();
+    assert_eq!(got.bodies.len(), 1, "{:?}", got.notices);
+    about("unlike ends", &got, 616.30 + 124.0 + 2.47 + 0.27, 0.002);
+    assert!(holds(&got, [4.5, 4.05, 25.0]) && !holds(&got, [4.5, 4.12, 25.0]), "inside straight between the unlike ends");
+    let told = |n: &WeldNotice| matches!(n, WeldNotice::Curved(text) if text.contains("made up flush"));
+    assert!(got.notices.iter().any(told), "{:?}", got.notices);
+}
+
+/// The same with SM10's cutout: round, wider than the seam, so that the walls stand on ledges at z 9, from the bends' ends
+/// to the walls' ends: those clicked with the walls' ends are the same corner and seam.
+#[test]
+fn a_corner_clicked_on_the_ledges_under_its_walls_runs_on_up_the_seam_w822() {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let bend = |side: bool| bend_to_a_corner(side, [9.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 0.0], 0.0);
+    let floor = op(&op(&block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), &bend(false), BoolOp::Union), &bend(true), BoolOp::Union);
+    // a round of 16 about (7, 7), up to the walls: 944.93 flush (the round cutout's test)
+    let floor = op(&floor, &solidcraft_kernel::cylinder([7.0, 7.0, -1.0].into(), [0.0, 0.0, 1.0].into(), 8.0, 11.0).unwrap(), BoolOp::Cut);
+    let tray = op(&floor, &block([4.14, 0.0, 9.0], [49.0, 4.0, 40.0]), BoolOp::Union);
+    let tray = op(&tray, &block([0.0, 4.14, 9.0], [4.0, 49.0, 40.0]), BoolOp::Union);
+    let line = [[8.0, 2.0, 9.0], [2.0, 8.0, 9.0], [4.14, 2.0, 25.0], [2.0, 4.14, 25.0]];
+    let line: Vec<WeldPick> = line.into_iter().map(|p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+    for (kind, group) in [("edge", "line"), ("butt", "groove"), ("fillet", "line")] {
+        // as over the square cutout: 51.39 and 22.04 less in the corner, 8.560 and 13.452 mm2 up the seam
+        for (shape, want) in [("flat", 944.93 - 51.39 + 265.36), ("convex", 944.93 - 22.04 + 417.00)] {
+            if shape != "flat" && kind != "edge" {
+                continue;
+            }
+            let s = saved(kind, if kind == "fillet" { &[("z", 4.0)] } else { &[] }, vec![(group, line.clone())], |s| s.face = shape.into());
+            let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{kind}, {shape}: {e}"));
+            assert_eq!(got.bodies.len(), 1, "{kind}, {shape}: {:?}", got.notices);
+            about(&format!("{kind}, {shape}"), &got, want, 0.003);
+        }
+    }
+}
+
+
+/// W112, H53: bends sharp inside (sheet 4, radius 0 and 4) were not read. No walls: 2 x 4³ / 3 = 42.67 mm3, and 2 deep from the inside
+/// 2 x 2³ / 3 = 5.33. Under walls that end 4.14 from the sharp corner, 0.14 behind the bends' crossing, corner and seam are one weld:
+/// Flat 42.667 - 2/3 x 4 x 4² / 2 = 21.33 round the bends and (4² / 2 + 2 x 0.14 x 4) x 20 = 182.4 up the seam, Convex 33.51 and
+/// (4π + 1.12) x 20 = 273.73. The corner alone, or the seam alone, is its part of that.
+#[test]
+fn a_corner_between_bends_sharp_inside_is_filled_w962d() {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let quarter = |axis: [f64; 3], hi: [f64; 3]| {
+        op(&solidcraft_kernel::cylinder([4.0; 3].into(), axis.into(), 4.0, 40.0).unwrap(), &block([0.0; 3], hi), BoolOp::Intersect)
+    };
+    let (front, side) = (quarter([1.0, 0.0, 0.0], [44.0, 4.0, 4.0]), quarter([0.0, 1.0, 0.0], [4.0, 44.0, 4.0]));
+    let floor = op(&op(&block([4.0, 4.0, 0.0], [44.0, 44.0, 4.0]), &front, BoolOp::Union), &side, BoolOp::Union);
+    let walls = op(&floor, &block([4.14, 0.0, 4.0], [44.0, 4.0, 24.0]), BoolOp::Union);
+    let walls = op(&walls, &block([0.0, 4.14, 4.0], [4.0, 44.0, 24.0]), BoolOp::Union);
+    let (corner, seam) = (vec![[4.0, 1.8, 1.8], [1.8, 4.0, 1.8]], vec![[4.14, 2.0, 14.0], [2.0, 4.14, 14.0]]);
+    let weld = |what: &str, tray: &Body, picks: &[[f64; 3]], shape: &str, deep: Option<f64>| {
+        let line = picks.iter().map(|&p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+        let size: Vec<(&str, f64)> = deep.map(|deep| ("s", deep)).into_iter().collect();
+        let (kind, group) = if deep.is_some() { ("butt", "groove") } else { ("edge", "line") };
+        let s = saved(kind, &size, vec![(group, line)], |s| {
+            s.face = shape.into();
+            if deep.is_some() {
+                s.penetration = "partial".into();
+            }
+        });
+        let got = build_weld(&s, &[("tray", tray)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{what}: one weld, {:?}", got.notices);
+        assert!(!got.notices.contains(&WeldNotice::CornerFaceFlush), "{what}: {:?}", got.notices);
+        let shared = solidcraft_kernel::boolean(&got.bodies[0], tray, BoolOp::Intersect).unwrap();
+        assert!(shared.is_none_or(|b| b.volume_at(1e-9).unwrap() < 1e-3), "{what}: runs into its part");
+        got
+    };
+    about("both ends", &weld("both ends", &floor, &corner, "flat", None), 42.667, 0.002);
+    about("one end", &weld("one end", &floor, &corner[..1], "flat", None), 42.667, 0.002);
+    about("2 deep", &weld("2 deep", &floor, &[[4.0, 3.2, 3.2], [3.2, 4.0, 3.2]], "flat", Some(2.0)), 5.333, 0.002);
+    for (shape, low, up) in [("flat", 21.333, 182.4), ("convex", 33.510, 273.73)] {
+        for (what, picks, want) in
+            [("corner", corner.clone(), low), ("seam", seam.clone(), up), ("both", [corner.clone(), seam.clone()].concat(), low + up)]
+        {
+            let what = format!("{what}, {shape}");
+            let got = weld(&what, &walls, &picks, shape, None);
+            about(&what, &got, want, 0.003);
+            assert_eq!(got.bodies[0].lumps().unwrap().len(), 1, "{what}: one piece");
+        }
+    }
+}
+
+/// W112, H53, as a pyramid's top: four sheets 2 thick, 45 degrees steep, folded round one hole over bends of 3 inside and 5 outside that
+/// turn 60 degrees. The outsides meet at z 30, all is cut off level at z 20. Each bend carried on up to the outsides of the others is
+/// the rounded pyramid between its two skins, 781.21 mm3 (summed column by column). Two of the four were filled, and told.
+#[test]
+fn four_sheets_folded_round_one_hole_are_all_carried_on_w962d() {
+    use solidcraft_kernel::api::{Loop2, Plane, Region2, Vec2, Vec3};
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    // under four planes 45 degrees steep that meet at `top` over the middle, cut off at z 20, its four sloping edges round
+    let hood = |top: f64, radius: f64| {
+        let roof = |x: Vec3| {
+            let frame = Plane { origin: Vec3::new(0.0, 0.0, 0.0), x, y: Vec3::new(0.0, 0.0, 1.0) };
+            let points = [[-top, 0.0], [top, 0.0], [top - 20.0, 20.0], [20.0 - top, 20.0]];
+            let outer = Loop2::polygon(&points.map(|[x, y]| Vec2::new(x, y)));
+            solidcraft_kernel::extrude_planar_regions(&frame, &[Region2 { outer, holes: Vec::new() }], -40.0, 40.0).unwrap()
+        };
+        let sharp = op(&roof(Vec3::new(1.0, 0.0, 0.0)), &roof(Vec3::new(0.0, 1.0, 0.0)), BoolOp::Intersect);
+        let edges = [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]].map(|[x, y]| Vec3::new(x * (top - 10.0), y * (top - 10.0), 10.0));
+        solidcraft_kernel::fillet(&sharp, &edges, radius).unwrap()
+    };
+    let shell = op(&hood(30.0, 5.0), &hood(30.0 - 2.0 * 2.0_f64.sqrt(), 3.0), BoolOp::Cut);
+    let rim = [8.6, 0.0, 20.0];
+    let line = vec![face("hood", shell.nearest_face(rim.into()).unwrap().1, rim)];
+    for shape in ["flat", "convex"] {
+        let s = saved("edge", &[], vec![("line", line.clone())], |s| s.face = shape.into());
+        let got = build_weld(&s, &[("hood", &shell)]).unwrap_or_else(|e| panic!("{shape}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{shape}: one fill, {:?}", got.notices);
+        about(shape, &got, 781.21, 0.003);
+        let told = got.notices.iter().any(|n| n.text().is_some_and(|t| t.contains("More than three bends")));
+        assert!(told && got.notices.contains(&WeldNotice::CornerFaceFlush) == (shape == "convex"), "{shape}: {:?}", got.notices);
+        let shared = solidcraft_kernel::boolean(&got.bodies[0], &shell, BoolOp::Intersect).unwrap();
+        assert!(shared.is_none_or(|b| b.volume_at(1e-9).unwrap() < 1e-3), "{shape}: runs into its part");
+    }
+}
+
+/// W112, H53: an imported box with sharp edges, 2 thick and 40 high, its corner cut away by a round of 16 about (5, 5), was refused.
+/// Clicked on that one wall or one of its edges: 299.40 mm3 of the base and 43.583 mm2 of the walls over 38, 1955.5
+/// (`fix-scripts/w962d/nums.py`); the same round only up to z 20, 299.40 + 43.583 x 18 = 1083.9, and an open seam of 0.5 over it stays
+/// open. So does a hole beside it. A crown is told as not laid. 1 deep, clicked nearer the inside, it lies level with that.
+#[test]
+fn a_round_cutout_at_a_sharp_corner_is_filled_w962d() {
+    let cut = |a: &Body, tool: &Body| solidcraft_kernel::boolean(a, tool, BoolOp::Cut).unwrap().unwrap();
+    let shell = block_less([0.0, 0.0, 0.0], [60.0, 60.0, 40.0], [2.0, 2.0, 2.0], [61.0, 61.0, 41.0]);
+    let hole = |x: f64, r: f64, top: f64| solidcraft_kernel::cylinder([x, x, -1.0].into(), UP.into(), r, top + 1.0).unwrap();
+    let whole = cut(&cut(&shell, &hole(5.0, 8.0, 41.0)), &hole(20.0, 3.0, 4.0));
+    let low = cut(&shell, &hole(5.0, 8.0, 20.0));
+    let ripped = cut(&low, &block([-1.0, 2.0, 2.0], [2.0, 2.5, 41.0]));
+    let c = 5.0 + 8.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let (wall, edge) = ([c, c, 1.5], [c, c, 0.0]);
+    let up = 43.583;
+    for (what, tray, by_edge, shape, want) in [
+        ("cut away", &whole, false, "flat", 299.40 + up * 38.0),
+        ("by an edge", &whole, true, "flat", 299.40 + up * 38.0),
+        ("with a crown", &whole, false, "convex", 299.40 + up * 38.0),
+        ("up to z 20", &low, false, "flat", 299.40 + up * 18.0),
+        ("under an open seam", &ripped, false, "flat", 299.40 + up * 18.0),
+    ] {
+        let pick = if by_edge {
+            edge_pick("box", tray.nearest_edge(edge.into(), 1e-2).unwrap().unwrap().0, edge)
+        } else {
+            face("box", tray.nearest_face(wall.into()).unwrap().1, wall)
+        };
+        let s = saved("edge", &[], vec![("line", vec![pick])], |s| s.face = shape.into());
+        let got = build_weld(&s, &[("box", tray)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{what}: one fill, {:?}", got.notices);
+        about(what, &got, want, 0.002);
+        assert_eq!(got.notices.contains(&WeldNotice::CornerFaceFlush), shape == "convex", "{what}: {:?}", got.notices);
+        // (13 from the outsides, 11 past the sheets, read off the edges' points)
+        let wide = |n: &WeldNotice| matches!(n, WeldNotice::WideCornerCut { past, .. } if (past - 11.0).abs() < 0.1 || (past - 18.0).abs() < 0.1);
+        assert!(got.notices.iter().any(wide), "{what}: {:?}", got.notices);
+        assert!(holds(&got, [0.5, 0.5, 0.5]) && !holds(&got, [4.0, 4.0, 10.0]) && !holds(&got, [20.0, 20.0, 1.0]), "{what}: the three sheets alone");
+    }
+    let line = vec![face("box", whole.nearest_face(wall.into()).unwrap().1, wall)];
+    let s = saved("butt", &[("s", 1.0)], vec![("groove", line)], |s| {
+        s.face = "flat".into();
+        s.penetration = "partial".into();
+    });
+    let got = build_weld(&s, &[("box", &whole)]).unwrap();
+    assert!(holds(&got, [5.0, 5.0, 1.5]) && !holds(&got, [5.0, 5.0, 0.5]), "the base's upper half, {:?}", got.notices);
+    assert!(holds(&got, [1.5, 5.0, 20.0]) && !holds(&got, [0.5, 5.0, 20.0]), "the wall's inner half, {:?}", got.notices);
+}
+
+/// SM19 (W112, G1): walls that end behind the bends' crossing, over a cutout 14 square on SM10's sheet (4 thick, bends 5 and 9, walls to z
+/// 29): the sheets are carried on flush to the bends, and there corner and seam have the face of every other. Up the seam 14² - 10² =
+/// 96 mm2, Flat 9² / 2 less outside and 5² / 2 more inside, 68; Convex 81 (1 - π / 4) = 17.38 less, 91.12; 20 high. In the corner
+/// 942.49 less 201.33 Flat; Convex less 2/3 x 9 x 17.38 = 104.29 and 41.66 more inside. Four clicks, two on each face.
+#[test]
+fn a_corner_and_its_seam_over_a_wide_cutout_are_one_weld_w962d() {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let bend = |side: bool| bend_to_a_corner(side, [9.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 20.0], 0.0);
+    let bent = op(&op(&block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), &bend(false), BoolOp::Union), &bend(true), BoolOp::Union);
+    let tray = op(&bent, &block([-1.0; 3], [14.0, 14.0, 41.0]), BoolOp::Cut);
+    let k = 9.0 - 7.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let (corner, seam) = (vec![[14.0, k, k], [k, 14.0, k]], vec![[14.0, 2.0, 20.0], [2.0, 14.0, 20.0]]);
+    for (shape, low, up) in [("flat", 741.16, 1360.0), ("convex", 879.86, 1822.4)] {
+        for (what, picks, want) in
+            [("corner", corner.clone(), low), ("seam", seam.clone(), up), ("both", [corner.clone(), seam.clone()].concat(), low + up)]
+        {
+            let what = format!("{what}, {shape}");
+            let line = picks.iter().map(|&p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+            let got = build_weld(&saved("edge", &[], vec![("line", line)], |s| s.face = shape.into()), &[("tray", &tray)]);
+            let got = got.unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(got.bodies.len(), 1, "{what}: {:?}", got.notices);
+            about(&what, &got, want, 0.003);
+            let apart = |n: &WeldNotice| n.text().is_some_and(|t| t.contains("a face of its own"));
+            assert!(!got.notices.iter().any(apart), "{what}: {:?}", got.notices);
+        }
+    }
+}
+
+/// W112, G2, "sheet metal bended at weird angles too?": the corner and the seam up from it at 60 and at 120 degrees in plan, on SM10's sheet
+/// (4 thick, bends 5 and 9, rims at z 40), the walls cut square 0.14 clear of each other's insides, 7.0682 and 2.4494 from the sharp
+/// corner, the bends' ends square where their axes cross. One weld, its face from sheet edge to sheet edge as at 90 degrees: numbers by
+/// `fix-scripts/w962e/nums.py`, the uncut corner on a grid less what each face leaves off it. Convex is the circle's arc level with both.
+#[test]
+fn a_corner_askew_and_its_seam_are_one_weld_w962e() {
+    use solidcraft_kernel::api::{Loop2, Plane, Region2, Vec2, Vec3};
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    for (angle, stands, cases) in
+        [(60.0_f64, 8.5203, [("flat", 791.16), ("convex", 1169.60)]), (120.0, 2.7468, [("flat", 457.73), ("convex", 518.05)])]
+    {
+        // the front wall runs along x from the crossing at (9, 9), the other one `angle` from it: the front's image in the plane midway
+        let (sin, cos) = ((angle / 2.0).to_radians().det_sin(), (angle / 2.0).to_radians().det_cos());
+        let image = |p: [f64; 3]| {
+            let off = (p[1] - 9.0) * cos - (p[0] - 9.0) * sin;
+            [p[0] + 2.0 * off * sin, p[1] - 2.0 * off * cos, p[2]]
+        };
+        let (long, half) = (40.0, (angle / 2.0).to_radians());
+        let base = {
+            let frame = Plane { origin: Vec3::new(9.0, 9.0, 0.0), x: Vec3::new(1.0, 0.0, 0.0), y: Vec3::new(0.0, 1.0, 0.0) };
+            let points = [[0.0, 0.0], [long, 0.0], [long * (2.0 * half).det_cos(), long * (2.0 * half).det_sin()]];
+            let outer = Loop2::polygon(&points.map(|[x, y]| Vec2::new(x, y)));
+            solidcraft_kernel::extrude_planar_regions(&frame, &[Region2 { outer, holes: Vec::new() }], 0.0, 4.0).unwrap()
+        };
+        let bend = bend_to_a_corner(false, [9.0; 3], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 0.0], 0.0);
+        let front = op(&bend, &block([9.0 - stands, 0.0, 9.0], [9.0 + long, 4.0, 40.0]), BoolOp::Union);
+        let side = {
+            let zero = image([0.0; 3]);
+            let column = |p: [f64; 3]| {
+                let to = image(p);
+                [to[0] - zero[0], to[1] - zero[1], to[2] - zero[2], 0.0]
+            };
+            let matrix = [column([1.0, 0.0, 0.0]), column([0.0, 1.0, 0.0]), column([0.0, 0.0, 1.0]), [zero[0], zero[1], zero[2], 1.0]];
+            solidcraft_kernel::transform_matrix(&front, matrix).unwrap()
+        };
+        let tray = op(&op(&base, &front, BoolOp::Union), &side, BoolOp::Union);
+        let k = 9.0 - 7.0 * std::f64::consts::FRAC_1_SQRT_2;
+        let picks = [[9.0, k, k], [9.0 - stands, 2.0, 25.0]];
+        let picks: Vec<[f64; 3]> = picks.into_iter().flat_map(|p| [p, image(p)]).collect();
+        for (shape, want) in cases {
+            let what = format!("{angle} degrees, {shape}");
+            let line = picks.iter().map(|&p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+            let s = saved("edge", &[], vec![("line", line)], |s| s.face = shape.into());
+            let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(got.bodies.len(), 1, "{what}: {:?}", got.notices);
+            let apart = |n: &WeldNotice| n.text().is_some_and(|t| t.contains("a face of its own") || t.contains("could not be laid flat"));
+            assert!(!got.notices.iter().any(apart), "{what}: {:?}", got.notices);
+            about(&what, &got, want, 0.003);
+            let shared = solidcraft_kernel::boolean(&got.bodies[0], &tray, BoolOp::Intersect).unwrap();
+            assert!(shared.is_none_or(|b| b.volume_at(1e-9).unwrap() < 1e-3), "{what}: metal inside the sheet");
+        }
+        // 1 deep from the root at 60 degrees (W962h): the walls' ends stand at 120 degrees to each other, 0.14 apart, so 1 up the seam is
+        // 3.604 wide, 1.872 mm2 x 31 = 58.03; a layer of 2 on the sheets, 225.53 round the bends (`fix-scripts/w962h/nums.py`)
+        if angle < 90.0 {
+            let line = picks.iter().map(|&p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+            let s = saved("butt", &[("s", 1.0)], vec![("groove", line)], |s| (s.face, s.penetration) = ("flat".into(), "partial".into()));
+            let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("60 degrees, 1 deep: {e}"));
+            assert_eq!(got.bodies.len(), 1, "60 degrees, 1 deep: {:?}", got.notices);
+            about("60 degrees, 1 deep", &got, 283.56, 0.003);
+        }
+    }
+}
+
+/// H96 (W112 step 4): the corner and the seam up from it in one weld where the walls lean 30 degrees out, SM11's angle, and between bends of
+/// 9 and 13 outside: sheet 4, the walls' ends 0.14 clear of each other inside, square to the sheet and along the seam, which are 3.2384 and
+/// 4.14 off the sharp corner. Numbers on a grid by w856's formula (`fix-scripts/zf/`): 669.7 and 1110.67 mm3 flush, less what the
+/// face leaves off; the leaning walls' rims run on till they meet, no metal lies on them. One weld, no step where the higher bend ends, nothing in the sheet; the corner clicked alone is its part of it.
+#[test]
+fn a_corner_and_its_seam_between_leaning_walls_or_unlike_bends_are_one_weld_w962i() {
+    use solidcraft_kernel::api::{Loop2, Plane, Region2, Vec2, Vec3};
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let all = |parts: Vec<Body>| parts.into_iter().reduce(|a, b| op(&a, &b, BoolOp::Union)).unwrap();
+    // walls 30 degrees out of 60 degree bends of 9 about y 9 (x 9), z 9: from 7.7942 out and 4.5 up on, 31 long. Their outsides' crease runs
+    // half a millimetre along the wall for each up it, and the end 3.2384 / cos 26.57 = 3.6206 along the wall from it
+    let (sin, cos) = ((TAU / 6.0).det_sin(), (TAU / 6.0).det_cos());
+    let leaning = {
+        let wall = |side: bool| {
+            let turned = |[x, y, z]: [f64; 3]| if side { Vec3::new(y, x, z) } else { Vec3::new(x, y, z) };
+            let start = 9.0 - (9.0 * sin - 3.6206);
+            let points = [[start, 0.0], [49.0, 0.0], [49.0, 31.0], [start - 15.5, 31.0]];
+            // along x, then up the wall, from its bend's end on the outside
+            let frame = Plane { origin: turned([0.0, 9.0 - 9.0 * sin, 4.5]), x: turned([1.0, 0.0, 0.0]), y: turned([0.0, -cos, sin]) };
+            let outer = Loop2::polygon(&points.map(|[x, y]| Vec2::new(x, y)));
+            let (from, to) = if side { (0.0, 4.0) } else { (-4.0, 0.0) };
+            solidcraft_kernel::extrude_planar_regions(&frame, &[Region2 { outer, holes: Vec::new() }], from, to).unwrap()
+        };
+        let bend = |side: bool| bend_to_a_corner(side, [9.0; 3], [1.0, 1.0], [5.0, 9.0], TAU / 6.0, [0.0, 0.0], 0.0);
+        all(vec![block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), bend(false), bend(true), wall(false), wall(true)])
+    };
+    // the front bend 9 about y 9, the side one 13 about x 13
+    let unlike = {
+        let front = bend_to_a_corner(false, [13.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 0.0], 0.0);
+        let side = bend_to_a_corner(true, [13.0, 9.0, 13.0], [1.0, 1.0], [9.0, 13.0], TAU / 4.0, [0.0, 0.0], 0.0);
+        let walls = [block([4.14, 0.0, 9.0], [53.0, 4.0, 40.0]), block([0.0, 4.14, 13.0], [4.0, 49.0, 40.0])];
+        all([vec![block([13.0, 9.0, 0.0], [53.0, 49.0, 4.0]), front, side], walls.to_vec()].concat())
+    };
+    // each: on the bends' ends, then on the walls'
+    let half = |r: f64, turn: f64| [r * (turn / 2.0).det_sin(), r * (turn / 2.0).det_cos()];
+    let [out, down] = half(7.0, TAU / 6.0);
+    let on_wall = {
+        let up = 15.0;
+        // the end's middle, 15 up the wall and 2 in from its outside
+        let (x, y, z) = (9.0 - (9.0 * sin - 3.6206) - 0.5 * up, 9.0 - 7.0 * sin - cos * up, 9.0 - 7.0 * cos + sin * up);
+        [[x, y, z], [y, x, z]]
+    };
+    let (k, l) = (7.0 * std::f64::consts::FRAC_1_SQRT_2, 11.0 * std::f64::consts::FRAC_1_SQRT_2);
+    for (name, tray, picks, cases) in [
+        ("leaning", &leaning, [[[9.0, 9.0 - out, 9.0 - down], [9.0 - out, 9.0, 9.0 - down]], on_wall], [("flat", 471.4), ("convex", 597.4)]),
+        (
+            "unlike",
+            &unlike,
+            [[[13.0, 9.0 - k, 9.0 - k], [13.0 - l, 9.0, 13.0 - l]], [[4.14, 2.0, 25.0], [2.0, 4.14, 25.0]]],
+            [("flat", 806.19), ("convex", 996.4)],
+        ),
+    ] {
+        for (shape, want) in cases {
+            let what = format!("{name}, {shape}");
+            let weld = |picks: &[[f64; 3]]| {
+                let line = picks.iter().map(|&p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+                let s = saved("edge", &[], vec![("line", line)], |s| s.face = shape.into());
+                build_weld(&s, &[("tray", tray)]).unwrap_or_else(|e| panic!("{what}: {e}"))
+            };
+            let got = weld(&picks.concat());
+            assert_eq!(got.bodies.len(), 1, "{what}: one weld, {:?}", got.notices);
+            assert!(!got.notices.iter().any(|n| n.text().is_some_and(|t| t.contains("a face of its own"))), "{what}: {:?}", got.notices);
+            about(&what, &got, want, 0.006);
+            assert!(super::shared_volume(&got.bodies[0], tray) < 1e-2, "{what}: metal inside the sheet");
+            // the corner alone and the seam alone are the whole, and the corner's face is no other than the whole weld's: all of it lies in that
+            let alone = weld(&picks[0]);
+            assert_eq!(alone.bodies.len(), 1, "{what}, the corner alone: {:?}", alone.notices);
+            let [volume, seam, whole] = [&alone, &weld(&picks[1]), &got].map(|w| w.bodies[0].volume_at(1e-9).unwrap());
+            let shared = super::shared_volume(&alone.bodies[0], &got.bodies[0]);
+            assert!((shared - volume).abs() < 0.01 * volume, "{what}: {shared} of {volume}");
+            assert!((volume + seam - whole).abs() < 0.01 * whole, "{what}: the corner {volume} and the seam {seam} of {whole}");
+        }
+    }
+}
+
+/// H112 (W112): every option on a corner and its seam where the walls lean 30 degrees out, SM11's angle, between bends of 9 and 13, and over a gap
+/// that grows from 4.14 off the sharp corner to 6.14 at the rim, 31 up. Sheet 4, the trays of the test of w962i. Numbers on a grid
+/// (`fix-scripts/w962j/nums.py`), but for the growing gap's seam, by hand: 31 x (8 x 5.14 - 16 - (5.14² + 2² / 12) / 2) = 364.05 mm3 under a
+/// flat face, and 31 x (1.14² + 2² / 12) / 2 = 25.31 more under the inside corner, flat between inner edges 0.14 to 2.14 apart; its corner is
+/// 355.35. The seams between unlike bends by hand too, 27 up: 8.550 mm2; 2 deep 2.9684² / 2 - 0.14² = 4.3862; ends 10 off (10² - 6²) / 2 = 32.
+/// The sheets lie clear of all of them, and each is one weld.
+#[test]
+fn a_corner_between_leaning_walls_unlike_bends_or_a_growing_gap_takes_every_option_w962j() {
+    use solidcraft_kernel::api::{Loop2, Plane, Region2, Vec2, Vec3};
+    type Edit = fn(&mut WeldSettings);
+    /// What it is, the tray and its picks, from which pick on, the weld, its sizes and settings, its volume.
+    type Case<'a> = (&'a str, (&'a Body, [[f64; 3]; 4]), usize, &'a str, &'a [(&'a str, f64)], Edit, f64);
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let all = |parts: Vec<Body>| parts.into_iter().reduce(|a, b| op(&a, &b, BoolOp::Union)).unwrap();
+    // a wall 4 thick by its outline, (along x, up it), from (0, y, z) on, `up` its way up; `side`: with x and y changed over
+    let wall = |side: bool, [y, z]: [f64; 2], [out, high]: [f64; 2], points: [[f64; 2]; 4]| {
+        let turned = |[x, y, z]: [f64; 3]| if side { Vec3::new(y, x, z) } else { Vec3::new(x, y, z) };
+        let frame = Plane { origin: turned([0.0, y, z]), x: turned([1.0, 0.0, 0.0]), y: turned([0.0, -out, high]) };
+        let outer = Loop2::polygon(&points.map(|[x, y]| Vec2::new(x, y)));
+        let (from, to) = if side { (0.0, 4.0) } else { (-4.0, 0.0) };
+        solidcraft_kernel::extrude_planar_regions(&frame, &[Region2 { outer, holes: Vec::new() }], from, to).unwrap()
+    };
+    let (sin, cos) = ((TAU / 6.0).det_sin(), (TAU / 6.0).det_cos());
+    let start = 9.0 - (9.0 * sin - 3.6206);
+    let leaning = {
+        let wall = |side: bool| wall(side, [9.0 - 9.0 * sin, 4.5], [cos, sin], [[start, 0.0], [49.0, 0.0], [49.0, 31.0], [start - 15.5, 31.0]]);
+        let bend = |side: bool| bend_to_a_corner(side, [9.0; 3], [1.0, 1.0], [5.0, 9.0], TAU / 6.0, [0.0, 0.0], 0.0);
+        all(vec![block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), bend(false), bend(true), wall(false), wall(true)])
+    };
+    // the front bend 9 about y 9, the side one 13 about x 13, the walls' ends `off` the sharp corner
+    let unlike = |off: f64| {
+        let front = bend_to_a_corner(false, [13.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 0.0], 0.0);
+        let side = bend_to_a_corner(true, [13.0, 9.0, 13.0], [1.0, 1.0], [9.0, 13.0], TAU / 4.0, [0.0, 0.0], 0.0);
+        let walls = [block([off, 0.0, 9.0], [53.0, 4.0, 40.0]), block([0.0, off, 13.0], [4.0, 49.0, 40.0])];
+        all([vec![block([13.0, 9.0, 0.0], [53.0, 49.0, 4.0]), front, side], walls.to_vec()].concat())
+    };
+    let growing = {
+        let bend = |side: bool| bend_to_a_corner(side, [9.0; 3], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 0.0], 0.0);
+        let wall = |side: bool| wall(side, [0.0, 9.0], [0.0, 1.0], [[4.14, 0.0], [49.0, 0.0], [49.0, 31.0], [6.14, 31.0]]);
+        all(vec![block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), bend(false), bend(true), wall(false), wall(true)])
+    };
+    let (near, far) = (unlike(4.14), unlike(10.0));
+    // each: on the bends' ends, then on the walls'
+    let (out, down) = (7.0 * (TAU / 12.0).det_sin(), 7.0 * (TAU / 12.0).det_cos());
+    let (x, y, z) = (start - 7.5, 9.0 - 7.0 * sin - cos * 15.0, 9.0 - 7.0 * cos + sin * 15.0);
+    let (k, l) = (7.0 * std::f64::consts::FRAC_1_SQRT_2, 11.0 * std::f64::consts::FRAC_1_SQRT_2);
+    let ends = |off: f64| [[13.0, 9.0 - k, 9.0 - k], [13.0 - l, 9.0, 13.0 - l], [off, 2.0, 25.0], [2.0, off, 25.0]];
+    let on_growing = 4.14 + 2.0 * 16.0 / 31.0;
+    let leans = (&leaning, [[9.0, 9.0 - out, 9.0 - down], [9.0 - out, 9.0, 9.0 - down], [x, y, z], [y, x, z]]);
+    let (unlikes, wide) = ((&near, ends(4.14)), (&far, ends(10.0)));
+    let grows = (&growing, [[9.0, 9.0 - k, 9.0 - k], [9.0 - k, 9.0, 9.0 - k], [on_growing, 2.0, 25.0], [2.0, on_growing, 25.0]]);
+    let weld = |(tray, picks): (&Body, &[[f64; 3]]), kind: &str, size: &[(&str, f64)], edit: Edit| {
+        let line = picks.iter().map(|&p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+        let s = saved(kind, size, vec![(if kind == "butt" { "groove" } else { "line" }, line)], |s| {
+            s.face = "flat".into();
+            edit(s);
+        });
+        (build_weld(&s, &[("tray", tray)]).unwrap_or_else(|e| panic!("{kind}, {size:?}: {e}")), s)
+    };
+    let told = |got: &super::BuiltWeld, words: &str| got.notices.iter().any(|n| n.text().is_some_and(|t| t.contains(words)));
+    let partial: Edit = |s| s.penetration = "partial".into();
+    let blended: Edit = |s| (s.face, s.blend_toes) = ("convex".into(), true);
+    let convex: Edit = |s| s.face = "convex".into();
+    let partly_convex: Edit = |s| (s.face, s.penetration) = ("convex".into(), "partial".into());
+    let cases: [Case; 14] = [
+        ("leaning, the seam", leans, 2, "edge", &[], |_| (), 292.1),
+        ("unlike, the seam", unlikes, 2, "edge", &[], |_| (), 230.85),
+        ("leaning, 2 deep", leans, 0, "butt", &[("s", 2.0)], partial, 215.2),
+        ("unlike, 2 deep", unlikes, 0, "butt", &[("s", 2.0)], partial, 474.7),
+        // (a crown 0.703 high at most, 2.0106 mm2 over the straight line: that times 27 + 11.8284 x 2 / 3 more than flat)
+        ("unlike, 2 deep, convex", unlikes, 0, "butt", &[("s", 2.0)], partly_convex, 544.1),
+        ("unlike, the seam 2 deep", unlikes, 2, "butt", &[("s", 2.0)], partial, 118.43),
+        ("leaning, blended", leans, 0, "edge", &[], blended, 583.4),
+        ("unlike, blended", unlikes, 0, "edge", &[], blended, 990.0),
+        ("leaning, 1 up", leans, 0, "edge", &[("h", 1.0)], convex, 728.1),
+        ("unlike, 1 up", unlikes, 0, "edge", &[("h", 1.0)], convex, 1132.0),
+        ("unlike, 12 wide", unlikes, 0, "edge", &[("w", 12.0)], convex, 1010.0),
+        ("unlike, 10 off", wide, 0, "edge", &[], |_| (), 1281.3),
+        ("growing", grows, 0, "edge", &[], |_| (), 744.7),
+        ("growing, the seam", grows, 2, "edge", &[], |_| (), 389.36),
+    ];
+    for (what, (tray, on), from, kind, size, edit, want) in cases {
+        let (got, s) = weld((tray, &on[from..]), kind, size, edit);
+        assert_eq!(got.bodies.len(), 1, "{what}: one weld, {:?}", got.notices);
+        assert!(!told(&got, "a face of its own") && !told(&got, "could not be laid flat"), "{what}: {:?}", got.notices);
+        about(what, &got, want, 0.01);
+        assert!(super::shared_volume(&got.bodies[0], tray) < 2e-2, "{what}: metal inside the sheet");
+        // the corner is welded once: the panel offers no second side
+        assert!(from > 0 || super::no_other_side(&s, &[("tray", tray)]).is_some(), "{what}: Other side is offered");
+    }
+    // From/To: its two ends and what is left between them are the whole weld
+    for (what, (tray, on)) in [("leaning", leans), ("unlike", unlikes), ("growing", grows)] {
+        let (whole, _) = weld((tray, &on), "edge", &[], |_| ());
+        let long = whole.notices.iter().find_map(|n| if let WeldNotice::PathLength { length } = n { Some(*length) } else { None }).unwrap();
+        assert!(long > 40.0 && long < 60.0, "{what}: {long} long");
+        let part = |from: f64, to: f64| {
+            let line = on.iter().map(|&p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+            let s = saved("edge", &[], vec![("line", line)], |s| (s.face, s.extent) = ("flat".into(), Some([from, to - from])));
+            let got = build_weld(&s, &[("tray", tray)]).unwrap_or_else(|e| panic!("{what}, {from} to {to}: {e}"));
+            assert!(!got.notices.iter().any(|n| matches!(n, WeldNotice::NoPath | WeldNotice::ExtentNotShown)), "{what}: {:?}", got.notices);
+            got.bodies.iter().map(|b| b.volume_at(1e-9).unwrap()).sum::<f64>()
+        };
+        let sum = part(0.0, 10.0) + part(10.0, long - 10.0) + part(long - 10.0, long);
+        let want = whole.bodies[0].volume_at(1e-9).unwrap();
+        assert!((sum - want).abs() < 0.01 * want, "{what}: {sum} of {want}");
+    }
+    // tapered at the rim with the corner, told, and at both ends of the seam alone: each end takes as much off between unlike bends, where
+    // the rim and the foot of the seam are both level
+    let tapered: Edit = |s| s.ends = "tapered".into();
+    for (what, on) in [("leaning", leans), ("unlike", unlikes)] {
+        let less = |from: usize| {
+            let volume = |edit: Edit| weld((on.0, &on.1[from..]), "edge", &[], edit).0.bodies[0].volume_at(1e-9).unwrap();
+            volume(|_| ()) - volume(tapered)
+        };
+        let (one, two) = (less(0), less(2));
+        assert!(one > 1.0 && two > 1.5 * one, "{what}: {one} at the rim, {two} at both ends");
+        assert!(what == "leaning" || (two - 2.0 * one).abs() < 0.01 * two, "{what}: {one} at the rim, {two} at both ends");
+        assert!(told(&weld((on.0, &on.1), "edge", &[], tapered).0, "only its end at the walls' rim"), "{what}");
+    }
+    // H122, the seam alone in lengths: between unlike bends it runs 27 up under one section of 8 x 4.14 - 16 - 4.14² / 2 = 8.550 mm2, so 10 of
+    // it, and two lengths of 5, are 85.50 mm3 each; of every seam its three parts are the whole
+    let volume = |got: &super::BuiltWeld| got.bodies.iter().map(|b| b.volume_at(1e-9).unwrap()).sum::<f64>();
+    let whole_told = |n: &WeldNotice| matches!(n, WeldNotice::NoPath | WeldNotice::ExtentNotShown | WeldNotice::SpansNotShown);
+    let ten: Edit = |s| s.extent = Some([0.0, 10.0]);
+    let two: Edit = |s| s.spans = Some(WeldSpans { count: 2, length_mm: 5.0, pitch_mm: 10.0 });
+    for (what, kind, edit) in [("10 of it", "edge", ten), ("two of 5", "edge", two), ("10 of it", "butt", ten), ("two of 5", "butt", two)] {
+        let (got, _) = weld((unlikes.0, &unlikes.1[2..]), kind, &[], edit);
+        assert!(!got.notices.iter().any(whole_told), "{kind}, {what}: {:?}", got.notices);
+        let laid = volume(&got);
+        assert!((laid - 85.5).abs() < 1.3, "{kind}, {what}: {laid}");
+    }
+    for (what, on) in [("leaning", leans), ("unlike", unlikes), ("growing", grows)] {
+        let (whole, mut s) = weld((on.0, &on.1[2..]), "edge", &[], |_| ());
+        let long = whole.notices.iter().find_map(|n| if let WeldNotice::PathLength { length } = n { Some(*length) } else { None }).unwrap();
+        let mut sum = 0.0;
+        for span in [[0.0, 9.0], [9.0, long - 9.0], [long - 9.0, long]] {
+            s.extent = Some([span[0], span[1] - span[0]]);
+            let got = build_weld(&s, &[("tray", on.0)]).unwrap_or_else(|e| panic!("{what}, the seam alone, {span:?}: {e}"));
+            assert!(!got.notices.iter().any(whole_told), "{what}, {span:?}: {:?}", got.notices);
+            sum += volume(&got);
+        }
+        let want = volume(&whole);
+        assert!((sum - want).abs() < 0.01 * want, "{what}, the seam alone: {sum} of {want}");
+    }
+    // a fillet's tapered ends there are the edge weld's, with the corner and without it
+    for (what, on, from) in [("leaning", leans, 0), ("leaning, the seam", leans, 2), ("unlike", unlikes, 0), ("unlike, the seam", unlikes, 2)] {
+        let laid = |kind: &str, size: &[(&str, f64)]| volume(&weld((on.0, &on.1[from..]), kind, size, tapered).0);
+        let (edge, fillet) = (laid("edge", &[]), laid("fillet", &[("a", 3.0)]));
+        assert!((edge - fillet).abs() < 1e-3 * edge, "{what}, tapered: {fillet} as a fillet, {edge} as an edge weld");
+    }
+}
+
+/// W112, G1: tapered ends on the weld of a corner and its seam: it closes to a point at the foot, so its end at the rim alone is tapered,
+/// told, and corner and seam stay one weld with the face of both. The seam alone is tapered at both its ends, each by as much metal.
+#[test]
+fn a_corner_and_its_seam_end_tapered_at_the_rim_w962f() {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let bend = |side: bool| bend_to_a_corner(side, [9.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 0.0], 0.0);
+    let floor = op(&op(&block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), &bend(false), BoolOp::Union), &bend(true), BoolOp::Union);
+    let tray = op(&floor, &block([4.14, 0.0, 9.0], [49.0, 4.0, 40.0]), BoolOp::Union);
+    let tray = op(&tray, &block([0.0, 4.14, 9.0], [4.0, 49.0, 40.0]), BoolOp::Union);
+    let k = 9.0 - 7.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let seam = vec![[4.14, 2.0, 25.0], [2.0, 4.14, 25.0]];
+    let both = [vec![[9.0, k, k], [k, 9.0, k]], seam.clone()].concat();
+    let weld = |picks: &[[f64; 3]], ends: &str| {
+        let line = picks.iter().map(|&p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+        let s = saved("edge", &[], vec![("line", line)], |s| (s.face, s.ends) = ("flat".into(), ends.into()));
+        let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{ends}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{ends}: one weld, {:?}", got.notices);
+        got
+    };
+    let volume = |got: &super::BuiltWeld| got.bodies[0].volume_at(1e-9).unwrap();
+    let less = |picks: &[[f64; 3]]| volume(&weld(picks, "square")) - volume(&weld(picks, "tapered"));
+    let (one, two) = (less(&both), less(&seam));
+    assert!(one > 1.0 && (two - 2.0 * one).abs() < 0.01 * two, "{one} at the rim of both, {two} at both ends of the seam");
+    let got = weld(&both, "tapered");
+    let told = |text: &str| got.notices.iter().any(|n| n.text().is_some_and(|t| t.contains(text)));
+    assert!(told("only its end at the walls' rim") && !told("a face of its own"), "{:?}", got.notices);
+}
+
+/// H129: a fillet's tapered ends on that corner and its seam are cut, and choosing them changes nothing else. The section, square in
+/// plan, is x and y up to 4.14 between the lines x + y = 4.14 (its flat face) and 8.14 (its inside). A taper falls by 45 degrees to
+/// the inside line, so an end loses the integral of (8.14 - s) / sqrt 2 over the section, 8.28 - s wide at x + y = s: 15.88 mm3.
+#[test]
+fn a_fillets_tapered_ends_on_a_corner_and_its_seam_are_cut_h129() {
+    let op = |a: &Body, b: &Body| solidcraft_kernel::boolean(a, b, BoolOp::Union).unwrap().unwrap();
+    let bend = |side: bool| bend_to_a_corner(side, [9.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 0.0], 0.0);
+    let floor = op(&op(&block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), &bend(false)), &bend(true));
+    let tray = op(&op(&floor, &block([4.14, 0.0, 9.0], [49.0, 4.0, 40.0])), &block([0.0, 4.14, 9.0], [4.0, 49.0, 40.0]));
+    let k = 9.0 - 7.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let picks = [[9.0, k, k], [k, 9.0, k], [4.14, 2.0, 25.0], [2.0, 4.14, 25.0]];
+    let volume = |from: usize, ends: &str| {
+        let line = picks[from..].iter().map(|&p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+        let s = saved("fillet", &[("a", 3.0)], vec![("line", line)], |s| (s.face, s.ends) = ("flat".into(), ends.into()));
+        let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{ends}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{ends}: one weld, {:?}", got.notices);
+        got.bodies[0].volume_at(1e-9).unwrap()
+    };
+    // with the corner the rim's end alone, on the seam alone both
+    for (from, want) in [(0, 15.88), (2, 31.75)] {
+        let less = volume(from, "square") - volume(from, "tapered");
+        assert!((less - want).abs() < 0.3, "from pick {from}: {less} less, {want} wanted");
+    }
+}
+
+/// H131: one end of that weld tapered and the other square: where the tapered one is at the rim it is cut and told, where it is at the foot,
+/// a point, nothing is cut and the text says that there is no end there.
+#[test]
+fn a_taper_asked_at_the_foot_of_a_corner_and_its_seam_is_told_so_h131() {
+    let op = |a: &Body, b: &Body| solidcraft_kernel::boolean(a, b, BoolOp::Union).unwrap().unwrap();
+    let bend = |side: bool| bend_to_a_corner(side, [9.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 0.0], 0.0);
+    let floor = op(&op(&block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), &bend(false)), &bend(true));
+    let tray = op(&op(&floor, &block([4.14, 0.0, 9.0], [49.0, 4.0, 40.0])), &block([0.0, 4.14, 9.0], [4.0, 49.0, 40.0]));
+    let k = 9.0 - 7.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let weld = |ends: [&str; 2]| {
+        let line = [[9.0, k, k], [k, 9.0, k], [4.14, 2.0, 25.0], [2.0, 4.14, 25.0]];
+        let line = line.iter().map(|&p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+        let s = saved("fillet", &[("a", 3.0)], vec![("line", line)], |s| {
+            (s.face, s.ends, s.last_end) = ("flat".into(), ends[0].into(), Some(ends[1].into()));
+        });
+        let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{ends:?}: {e}"));
+        let told = |text: &str| got.notices.iter().any(|n| n.text().is_some_and(|t| t.contains(text)));
+        (got.bodies[0].volume_at(1e-9).unwrap(), told("only its end at the walls' rim"), told("no end there to taper"))
+    };
+    let whole = weld(["square"; 2]).0;
+    let one = [weld(["tapered", "square"]), weld(["square", "tapered"])];
+    for (volume, at_rim, at_foot) in one {
+        assert_eq!((at_rim, at_foot), (whole - volume > 1.0, whole - volume <= 1.0), "{whole} whole, {volume}");
+    }
+    assert!(one[0].1 != one[1].1, "one of the two is at the rim: {one:?}");
+}
+
+/// W112, G1: From/To on the weld of a corner and its seam runs down the seam and on round the bends: 31 and a quarter of an ellipse of 9.80
+/// out and 9 down, 14.77, 45.77 in all. Its two ends' first 10 mm: at the rim 10 x 8.560 = 85.60 mm3 of the flat face, at the foot
+/// more: the corner has 616.64 - 31 x 8.56 = 351.3 over its 14.77. What is cut off both ends and what is left between them are the whole weld, 616.64, but for two cuts.
+#[test]
+fn a_from_to_on_a_corner_and_its_seam_runs_round_the_bends_w962g() {
+    let op = |a: &Body, b: &Body, op: BoolOp| solidcraft_kernel::boolean(a, b, op).unwrap().unwrap();
+    let bend = |side: bool| bend_to_a_corner(side, [9.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 0.0], 0.0);
+    let floor = op(&op(&block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), &bend(false), BoolOp::Union), &bend(true), BoolOp::Union);
+    let tray = op(&floor, &block([4.14, 0.0, 9.0], [49.0, 4.0, 40.0]), BoolOp::Union);
+    let tray = op(&tray, &block([0.0, 4.14, 9.0], [4.0, 49.0, 40.0]), BoolOp::Union);
+    let k = 9.0 - 7.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let picks = [[9.0, k, k], [k, 9.0, k], [4.14, 2.0, 25.0], [2.0, 4.14, 25.0]];
+    let line: Vec<WeldPick> = picks.into_iter().map(|p| face("tray", tray.nearest_face(p.into()).unwrap().1, p)).collect();
+    let weld = |extent: Option<[f64; 2]>| {
+        let s = saved("edge", &[], vec![("line", line.clone())], |s| (s.face, s.extent) = ("flat".into(), extent));
+        let got = build_weld(&s, &[("tray", &tray)]).unwrap_or_else(|e| panic!("{extent:?}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{extent:?}: one length, {:?}", got.notices);
+        assert!(!got.notices.iter().any(|n| matches!(n, WeldNotice::NoPath | WeldNotice::ExtentNotShown)), "{extent:?}: {:?}", got.notices);
+        got
+    };
+    let whole = weld(None);
+    let long = whole.notices.iter().find_map(|n| if let WeldNotice::PathLength { length } = n { Some(*length) } else { None }).unwrap();
+    assert!((long - 45.77).abs() < 0.02, "{long}");
+    let volume = |extent: [f64; 2]| weld(Some(extent)).bodies[0].volume_at(1e-9).unwrap();
+    // (where it starts and how long it is)
+    let [one, middle, other] = [[0.0, 10.0], [10.0, long - 20.0], [long - 10.0, 10.0]].map(volume);
+    let (rim, foot) = (one.min(other), one.max(other));
+    assert!((rim - 85.60).abs() < 0.3 && foot > 86.0 && foot < 351.3, "{rim} at the rim, {foot} at the foot");
+    assert!((one + middle + other - 616.64).abs() < 0.01 * 616.64, "{one}, {middle} and {other}");
 }
 
 /// The same notched corner welded from outside: an edge weld on the walls' two end faces, or on
@@ -1688,8 +3503,21 @@ fn an_outside_weld_on_the_notched_corner_of_walls_leaning_out_keeps_to_their_rim
         // (and each end's outer edge at 20 up, as the guide's probe picks them: e8 and e66)
         let on_edge = |p: [f64; 3]| edge_pick("tray", tray.nearest_edge(p.into(), 1e-3).unwrap().unwrap().0, p);
         let (ea, eb) = ([g - k * s, -k * s, 2.0 + s], [-k * s, g - k * s, 2.0 + s]);
-        for (picked, picks) in [("end faces", vec![on_face(fa), on_face(fb)]), ("end edges", vec![on_edge(ea), on_edge(eb)])] {
-            let saved_edge = saved("edge", &[], vec![("line", picks)], |_| {});
+        // (and the ends 0.5 under the rims: square to the end the sheet goes on for 1.4 and 1.3 there, up to the rim, less
+        // than it is thick: refused as a wall's side, W857)
+        let s = h - 0.5;
+        let (ra, rb) = ([g - k * s, -k * s + half, 2.0 + s + half * k], [-k * s + half, g - k * s, 2.0 + s + half * k]);
+        let ways = [
+            ("end faces", vec![on_face(fa), on_face(fb)]),
+            ("end edges", vec![on_edge(ea), on_edge(eb)]),
+            ("end faces at the rims", vec![on_face(ra), on_face(rb)]),
+        ];
+        for (picked, picks) in ways {
+            // (a convex face stands on it from the foot up and keeps under the rims too)
+            let proud = built(&saved("edge", &[("h", 0.5)], vec![("line", picks.clone())], |_| {}), &[("tray", &tray)]);
+            let (r, top) = (proud[0].exact_bounds().unwrap(), tray.exact_bounds().unwrap().max.z);
+            assert!(r.min.z > 2.0 - 1e-3 && r.max.z < top + 1e-6, "lean {k}, {picked}: a convex face past the walls: {r:?}");
+            let saved_edge = saved("edge", &[], vec![("line", picks)], |w| w.face = "flat".into());
             let beads = built(&saved_edge, &[("tray", &tray)]);
             assert!(proud[0].volume_at(1e-9).unwrap() > beads[0].volume_at(1e-9).unwrap() + 1.0, "lean {k}, {picked}: a convex face");
             assert_eq!(beads.len(), 1, "lean {k}, {picked}: one fill");

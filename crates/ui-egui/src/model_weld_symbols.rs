@@ -62,6 +62,8 @@ pub(crate) struct Shown {
     /// W<number>, or the weld's label.
     pub(crate) name: String,
     symbol: weld::Weld,
+    /// The sign of what lies in its root (W878).
+    root: Option<weld::RootSign>,
     convention: weld::Convention,
     /// Where it stands now; None: its joint is no longer found between its parts.
     place: Option<Stand>,
@@ -286,6 +288,7 @@ pub(crate) fn worked(app: &SolveApp) -> Arc<Vec<Shown>> {
                 id: record.id,
                 name,
                 symbol,
+                root: record.settings.root_sign(),
                 convention: convention(record),
                 place,
                 weld_type: record.settings.weld_type.clone(),
@@ -552,6 +555,11 @@ pub(crate) fn draw(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         let measure =
             |text: &str, height: f64| f64::from(painter.layout_no_wrap(text.into(), FontId::new(height as f32, family.clone()), ink).size().x);
         let Ok(drawing) = symbol.draw(convention, style, format_number, measure) else { continue };
+        // (the open panel's, on the weld it edits)
+        let root = match app.dialog.as_ref().map(|d| &d.kind) {
+            Some(crate::dialogs::Kind::Weld(state)) if state.editing == Some(w.id) => crate::weld_panel::symbol::root_sign(&state.panel),
+            _ => w.root,
+        };
         let glow = lit(app, w.id);
         let mut all = egui::Rect::NOTHING;
         for stand in places {

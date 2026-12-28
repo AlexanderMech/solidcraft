@@ -213,8 +213,19 @@ pub enum Contour {
     ToesBlended,
 }
 
-/// Centre-to-centre pitch, never the clear gap between elements. Supports single-sided
-/// intermittent fillets or matching two-sided chain fillets, never a staggered arrangement.
+/// What lies in a groove's root before welding, as the symbol draws it ([`Weld::draw_with_root`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootSign {
+    /// A spacer between the edges: an empty box on the middle of the reference line, the signs of the two sides
+    /// standing on it (ISO 2553:2019 Table 3 No. 8, 4.7.3; AWS A2.4:2012 7.9, Figure 28 (B)).
+    Spacer,
+    /// A consumable insert: an empty square on the side of the line away from the groove's sign (ISO 2553:2019 Table 3
+    /// No. 9; AWS A2.4:2012 7.10, Figure 29).
+    Insert,
+}
+
+/// Centre-to-centre pitch, never the clear gap between elements. Each side has its own, or none
+/// where it is continuous (AWS A2.4:2012 Figure 10(B)); never a staggered arrangement.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Intermittent {

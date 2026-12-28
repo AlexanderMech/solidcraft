@@ -126,6 +126,8 @@ fn settings(state: &WeldPanelState, sized: bool) -> weld::Result<solidcraft_engi
         root_radius: asked.radius,
         tack_mode: ["pitch", "count", "points"].get(state.tack_mode).copied().unwrap_or("pitch").into(),
         root: ROOTS.get(state.root).copied().unwrap_or("as_welded").into(),
+        root_insert: state.root_insert().map(str::to_owned),
+        root_insert_note: kept(&state.root_insert_note).filter(|_| state.root_insert().is_some()),
         penetration: if state.partial_penetration && sized { "partial" } else { "full" }.into(),
         face: face_name(state.face).into(),
         blend_toes: state.blend_toes && matches!(state.weld_type, WeldType::Butt | WeldType::Fillet),
@@ -235,6 +237,11 @@ pub(crate) fn convention(state: &WeldPanelState) -> weld::Convention {
         "aws_a2_4_2020" => weld::Convention::AwsA2_4_2020,
         _ => weld::Convention::Iso2553_2019A { identification: weld::IdentificationLine::Below },
     }
+}
+
+/// The sign of what lies in the root (`WeldSettings::root_sign`).
+pub(crate) fn root_sign(state: &WeldPanelState) -> Option<weld::RootSign> {
+    state.root_insert().map(|insert| if insert == "spacer" { weld::RootSign::Spacer } else { weld::RootSign::Insert })
 }
 
 /// The symbol with its lettering as high as the panel's text (the tests' check of its labels).

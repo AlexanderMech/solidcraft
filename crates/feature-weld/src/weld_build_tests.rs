@@ -1720,23 +1720,26 @@ fn an_outside_weld_on_the_notched_corner_of_walls_leaning_out_keeps_to_their_rim
 }
 
 /// A notched corner whose walls' ends stand `gap` off the other wall (2 mm sheet): an edge weld
-/// fills it silently within 10 % of the sheet, tells a wider gap, and is refused naming the gap
-/// once it reaches the sheet's thickness (SM06-SM08).
+/// fills it silently within 10 % of the sheet, and tells a wider gap (SM06-SM08). Past the sheet's thickness it is not
+/// refused either (W112 Q4, AlexanderMech, 21 Dec): the walls alone are carried on to the corner, told, (4.5² - 2.5²) x 38 = 532 mm3.
 #[test]
-fn an_outside_weld_on_a_notched_corner_tells_or_refuses_a_wide_gap() {
+fn an_outside_weld_on_a_notched_corner_tells_a_wide_gap() {
     let union = |a: Body, b: Body| solidcraft_kernel::boolean(&a, &b, BoolOp::Union).unwrap().unwrap();
-    for (gap, told, refused) in [(0.07, false, false), (0.8, true, false), (2.5, false, true)] {
+    for (gap, told, wide) in [(0.07, false, false), (0.8, true, false), (2.5, false, true)] {
         let base = block([0.0, 0.0, 0.0], [60.0, 60.0, 2.0]);
         let front = block([2.0 + gap, 0.0, 2.0], [60.0, 2.0, 40.0]);
         let side = block([0.0, 2.0 + gap, 2.0], [2.0, 60.0, 40.0]);
         let tray = union(union(base, front), side);
         let on_face = |p: [f64; 3]| face("tray", tray.nearest_face(p.into()).unwrap().1, p);
-        let s = saved("edge", &[], vec![("line", vec![on_face([2.0 + gap, 1.0, 20.0]), on_face([1.0, 2.0 + gap, 20.0])])], |_| {});
+        let s =
+            saved("edge", &[], vec![("line", vec![on_face([2.0 + gap, 1.0, 20.0]), on_face([1.0, 2.0 + gap, 20.0])])], |s| s.face = "flat".into());
         match build_weld(&s, &[("tray", &tray)]) {
-            Err(WeldBuildRefusal::NotchTooWide { gap: got, .. }) => assert!(refused && (got - gap).abs() < 1e-6, "gap {gap}: refused naming {got}"),
             Err(e) => panic!("gap {gap}: {e}"),
             Ok(built) => {
-                assert!(!refused, "gap {gap}: built");
+                assert_eq!(built.notices.iter().any(|n| n.text().is_some_and(|w| w.contains("carried on to the corner"))), wide, "gap {gap}");
+                if wide {
+                    about("carried on", &built, 532.0, 1e-4);
+                }
                 let gap_told = built.notices.iter().any(|n| matches!(n, WeldNotice::Edge(crate::weld_edge::EdgeNotice::Gap { .. })));
                 assert_eq!(gap_told, told, "gap {gap}: told {:?}", built.notices);
                 assert_eq!(built.notices.iter().any(|n| n.text().is_some_and(|w| w.contains("apart"))), told, "gap {gap}: in words");
@@ -2669,21 +2672,42 @@ fn an_edge_weld_on_an_edge_off_every_joint_is_not_paired_with_a_far_joint() {
 }
 
 /// SM19: a tray whose corner is cut away square (15 mm, base and walls), so each wall's end and
-/// the base's cut side lie in one plane: an edge weld on the walls' ends is refused for the 13 mm
-/// the walls stand apart, not built as a fill of the base's missing corner.
+/// the base's cut side lie in one plane: an edge weld on the walls' ends carries the sheets on as if they were not cut,
+/// 13 mm apart as they stand (W112 Q4: never refused), base 15 x 15 x 2 and walls (15² - 13²) x 38, 2578 mm3, told and open
+/// inside. The same cut only 10 up the foot of the box, whose walls meet over it: 450 + 56 x 8 = 898. With a crown
+/// of 0.5 (a quarter of the sheet, where none is asked) it stands out so far at the corner, and stays open inside. On
+/// SM10's sheet (4 thick, bends 9 outside, walls to z 29) cut away 14 square, clicked on the walls: those alone, from
+/// their bends up, under the flat face of every folded corner's seam, (14² - 10² - 9² / 2 + 5² / 2) x 20 = 1360.
 #[test]
-fn an_edge_weld_across_a_square_corner_cutout_is_refused_for_the_walls_gap() {
+fn an_edge_weld_across_a_square_corner_cutout_carries_both_walls_on() {
     let union = |a: Body, b: Body| solidcraft_kernel::boolean(&a, &b, BoolOp::Union).unwrap().unwrap();
     let base = block([0.0, 0.0, 0.0], [60.0, 60.0, 2.0]);
     let tray = union(union(base, block([0.0, 0.0, 0.0], [60.0, 2.0, 40.0])), block([0.0, 0.0, 0.0], [2.0, 60.0, 40.0]));
     let tray = solidcraft_kernel::boolean(&tray, &block([-1.0, -1.0, -1.0], [15.0, 15.0, 41.0]), BoolOp::Cut).unwrap().unwrap();
-    let on_face = |p: [f64; 3]| face("tray", tray.nearest_face(p.into()).unwrap().1, p);
-    let s = saved("edge", &[], vec![("line", vec![on_face([15.0, 1.0, 20.0]), on_face([1.0, 15.0, 20.0])])], |_| {});
-    match build_weld(&s, &[("tray", &tray)]) {
-        Err(WeldBuildRefusal::NotchTooWide { gap, .. }) => assert!((gap - 13.0).abs() < 1e-6, "refused naming the walls' 13 mm: {gap}"),
-        Err(e) => panic!("{e}"),
-        Ok(built) => panic!("built across the cutout: {:?}", built.bodies.iter().map(|b| b.exact_bounds()).collect::<Vec<_>>()),
-    }
+    let weld = |tray: &Body, [p, q]: [[f64; 3]; 2], shape: &str| {
+        let on = |p: [f64; 3]| face("tray", tray.nearest_face(p.into()).unwrap().1, p);
+        let s = saved("edge", &[], vec![("line", vec![on(p), on(q)])], |s| s.face = shape.into());
+        let got = build_weld(&s, &[("tray", tray)]).unwrap_or_else(|e| panic!("{shape}: {e}"));
+        assert_eq!(got.bodies.len(), 1, "{shape}: {:?}", got.notices);
+        assert!(got.notices.iter().any(|n| n.text().is_some_and(|t| t.contains("carried on to the corner"))), "{shape}: {:?}", got.notices);
+        got
+    };
+    let ends = [[15.0, 1.0, 20.0], [1.0, 15.0, 20.0]];
+    let flat = weld(&tray, ends, "flat");
+    about("cut away", &flat, 2578.0, 1e-4);
+    assert!(!holds(&flat, [8.0, 8.0, 20.0]) && holds(&flat, [8.0, 8.0, 1.0]) && holds(&flat, [8.0, 1.0, 20.0]), "open between the walls");
+    let crowned = weld(&tray, ends, "convex");
+    let r = crowned.bodies[0].exact_bounds().unwrap();
+    assert!((r.min.x + 0.5).abs() < 1e-3 && (r.min.y + 0.5).abs() < 1e-3 && !holds(&crowned, [5.0, 5.0, 20.0]), "{r:?}");
+
+    let shell = block_less([0.0, 0.0, 0.0], [60.0, 60.0, 40.0], [2.0, 2.0, 2.0], [61.0, 61.0, 41.0]);
+    let foot = solidcraft_kernel::boolean(&shell, &block([-1.0, -1.0, -1.0], [15.0, 15.0, 10.0]), BoolOp::Cut).unwrap().unwrap();
+    about("cut at the foot", &weld(&foot, [[15.0, 1.0, 5.0], [1.0, 15.0, 5.0]], "flat"), 898.0, 1e-4);
+
+    let bend = |side: bool| bend_to_a_corner(side, [9.0, 9.0, 9.0], [1.0, 1.0], [5.0, 9.0], TAU / 4.0, [0.0, 20.0], 0.0);
+    let bent = union(union(block([9.0, 9.0, 0.0], [49.0, 49.0, 4.0]), bend(false)), bend(true));
+    let bent = solidcraft_kernel::boolean(&bent, &block([-1.0, -1.0, -1.0], [14.0, 14.0, 41.0]), BoolOp::Cut).unwrap().unwrap();
+    about("bent sheet", &weld(&bent, [[14.0, 2.0, 20.0], [2.0, 14.0, 20.0]], "flat"), 1360.0, 1e-3);
 }
 
 /// BT01: a 12 mm stem standing on a 12 mm base with no gap, its foot picked for a square butt

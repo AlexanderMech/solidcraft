@@ -158,6 +158,7 @@ fn settings(state: &WeldPanelState, sized: bool) -> weld::Result<solidcraft_engi
         both_sides: state.both_sides,
         all_around: state.all_around,
         field_weld: state.field_weld,
+        three_sides: state.three_sides && along_a_joint(state),
         // the tail: everything the weld says about how it is made
         process: kept(&state.process),
         quality: kept(&state.quality),
@@ -220,14 +221,37 @@ fn format_number(value: f64) -> weld::Result<(String, f64)> {
     Ok((shown.text, shown.value))
 }
 
-/// ISO 2553:2019 4.7.1 A: the dashed identification line is drawn below the continuous line
-/// whichever side is welded; the side shows by the line the symbol sits on (Table 5, note 1).
-pub(crate) fn convention(state: &WeldPanelState) -> weld::Convention {
-    match state.symbol_standard.as_str() {
-        "iso2553_2019_b" => weld::Convention::Iso2553_2019B,
-        "aws_a2_4_2020" => weld::Convention::AwsA2_4_2020,
-        _ => weld::Convention::Iso2553_2019A { identification: weld::IdentificationLine::Below },
-    }
+/// What the panel's symbol is drawn in.
+pub(crate) fn convention(state: &WeldPanelState) -> weld::Result<weld::Convention> {
+    use solidcraft_engine::doc::weld::ROOTS;
+    let (root, three_sides) = (ROOTS.get(state.root).copied().unwrap_or_default(), state.three_sides && !state.all_around && along_a_joint(state));
+    weld::Convention::named(&state.symbol_standard).map(|convention| convention.of_weld(root, three_sides))
+}
+
+/// A weld type that can run round sides of a part.
+pub(crate) fn along_a_joint(state: &WeldPanelState) -> bool {
+    matches!(state.weld_type, WeldType::Fillet | WeldType::Butt | WeldType::Edge)
+}
+
+/// Whether "On three sides" is offered: where the standard has a sign for it, on a weld that can and that does not go
+/// all round; and where it is on, to take it off (the notices say what it does not do).
+pub(super) fn three_sides_offered(state: &WeldPanelState) -> bool {
+    let has_sign = convention(state).is_ok_and(|convention| convention.standard().rules.drawn.three_sides.is_some());
+    along_a_joint(state) && ((has_sign && !state.all_around) || state.three_sides)
+}
+
+/// The standards as the lists offer them, in the order of `SYMBOL_STANDARDS`: their names, and their
+/// targets in the panel.
+pub(crate) fn standards() -> (Vec<&'static str>, Vec<&'static str>) {
+    let offered = |convention: weld::Convention| match convention {
+        weld::Convention::Iso2553_2019A { .. } => (tr!("ui.weld.standard.iso_a"), "weld:symbol:standard:iso_a"),
+        weld::Convention::Gost2_312_72 { .. } => (tr!("ui.weld.standard.gost_2_312"), "weld:symbol:standard:gost"),
+        weld::Convention::Iso2553_2019B => (tr!("ui.weld.standard.iso_b"), "weld:symbol:standard:iso_b"),
+        weld::Convention::AwsA2_4_2020 => (tr!("ui.weld.standard.aws"), "weld:symbol:standard:aws"),
+        weld::Convention::JisZ3021_2016 => (tr!("ui.weld.standard.jis_z_3021"), "weld:symbol:standard:jis"),
+        weld::Convention::GbT324_2008 { .. } => (tr!("ui.weld.standard.gb_t_324"), "weld:symbol:standard:gb"),
+    };
+    solidcraft_feature_weld::symbol_standard::STANDARDS.iter().map(|standard| offered(standard.convention)).unzip()
 }
 
 /// The sign of what lies in the root (`WeldSettings::root_sign`).
@@ -347,7 +371,9 @@ pub(super) fn paint(ui: &Ui, rect: Rect, state: &WeldPanelState, t: &Tokens) -> 
             vec2(t.control_height + t.space_4, t.control_height + t.space_4),
         );
         crate::ui_kit::icons::paint_icon(ui.painter(), icon, state.weld_type.info().icon, 0.4);
-        let hint = if state.weld_type == WeldType::Butt { "ui.weld.symbol.shape_unavailable" } else { "ui.weld.symbol.type_unavailable" };
+        let hint = if !standard_told(state).is_empty() {
+            "ui.weld.symbol.not_in_standard"
+        } else if state.weld_type == WeldType::Butt { "ui.weld.symbol.shape_unavailable" } else { "ui.weld.symbol.type_unavailable" };
         let text = ui.painter().layout(tr(hint).into(), FontId::proportional(t.font_body), t.form_dim, (rect.width() - t.space_24 * 3.).max(0.));
         ui.painter().galley(egui::pos2(icon.right() + t.space_8, rect.center().y - text.size().y / 2.), text, t.form_dim);
         return false;

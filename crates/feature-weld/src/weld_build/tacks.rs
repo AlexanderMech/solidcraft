@@ -403,9 +403,3 @@ fn spread(long: &[f64], turned: &[bool], placement: &TackPlacement) -> std::resu
     }
     Ok(out)
 }
-
-pub(super) fn height(joint: &TackJoint<'_>) -> f64 {
-    let thinner = [0, 1].into_iter().filter_map(|k| sheet_at(joint, k)).fold(RADIUS, f64::min);
-    // (to a millionth: the rounding of the rays would make each joint's tacks a shape of their own)
-    if thinner < RADIUS { (thinner * 1e6).round() / 1e6 } else { RADIUS }
-}

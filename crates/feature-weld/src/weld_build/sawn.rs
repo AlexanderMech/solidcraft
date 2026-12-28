@@ -286,11 +286,15 @@ pub(super) fn fillet(s: &WeldSettings, parts: &[(&str, &Body)], curved: bool) ->
     }
     Some(arrow().map(|mut built| {
         match other() {
-            Ok(far) => {
+            Ok(mut far) => {
+                // (where the beads stop, the weld list has each side's own length: not the bar's whole rim)
+                lengths::courses_measured(&mut built);
+                lengths::courses_measured(&mut far);
                 built.bodies.extend(far.bodies);
                 for notice in far.notices {
                     // (the Weld panel shows one side's courses, the arrow side's)
-                    if !built.notices.contains(&notice) && !matches!(notice, WeldNotice::PathCourse { .. }) {
+                    let of_path = matches!(notice, WeldNotice::PathLength { .. } | WeldNotice::JointPaths { .. });
+                    if of_path || (!built.notices.contains(&notice) && !matches!(notice, WeldNotice::PathCourse { .. })) {
                         built.notices.push(notice);
                     }
                 }

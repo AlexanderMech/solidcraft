@@ -21,7 +21,7 @@ use super::{
     vadd, vscale, vsub, vunit, wants_passes,
 };
 use crate::weld::WeldSettings;
-use crate::weld_fillet::{FilletFace, FilletSize, PlacedSection, row_spans};
+use crate::weld_fillet::{FilletFace, FilletSize, PlacedSection, row_round};
 use crate::weld_groove::MARK_HEIGHT;
 
 type P3 = [f64; 3];
@@ -317,7 +317,7 @@ fn bead(s: &WeldSettings, parts: &[(&str, &Body)], ring: &Lying, side: f64, seco
     // measured along the corner under the wire's widest point
     let radius = ring.major + side * ring.minor;
     let length = TAU * radius;
-    notices.push(WeldNotice::PathLength { length });
+    notices.extend([WeldNotice::PathLength { length }, WeldNotice::PathCloses]);
     let at = |run: f64| vadd(ring.foot, vscale(rotate_about_m(ring.start, ring.n, run / radius), radius));
     let shift = s.spans.as_ref().filter(|_| second && s.staggered).map_or(0.0, |r| r.pitch_mm / 2.0);
     let bodies = match row_of(s, shift, second) {

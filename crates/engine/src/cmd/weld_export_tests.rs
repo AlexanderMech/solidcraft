@@ -1,6 +1,6 @@
 use super::*;
 use solidcraft_derive::json;
-use solidcraft_doc::weld::{WeldNdt, WeldOtherSide, WeldSection};
+use solidcraft_doc::weld::{WeldNdt, WeldSection};
 
 fn run(s: &mut Session, p: Value) -> Value {
     s.execute(CMD, &p).unwrap_or_else(|e| panic!("{CMD}: {e}"))
@@ -108,7 +108,7 @@ fn the_json_list_holds_each_weld_with_its_sides_and_null_for_what_no_record_hold
         "filler": "ISO 14341-A G 3Si1", "tail_text": null, "root_insert": null, "joint_length_mm": null, "deposited_length_mm": null,
         "passes": [1, 2, 3], "layer_count": 3, "pass_total": 6, "sides": [with("arrow"), with("other")],
         "status": null, "status_reason": null, "density_kg_m3": null, "mass_kg": null, "spots_or_studs": null, "symbol_standard": "iso2553_2019_a",
-        "field_weld": false, "all_around": false, "symbol_look": null, "bead_colour": null, "finishing": null, "symbol_text": null, "three_sides": false,
+        "field_weld": false, "all_around": false, "symbol_look": null, "bead_colour": null, "finishing": null, "symbol_text": null, "three_sides": false, "review": null,
     });
     assert_eq!(welds[1], expected);
     // A continuous weld on one side with nothing else entered: every key is there, and null.
@@ -139,7 +139,7 @@ fn the_csv_list_has_one_row_a_side_in_fixed_columns() {
                   density_kg_m3,mass_kg,symbol_standard,field_weld,all_around,symbol_colour,symbol_line_width_pt,symbol_font,\
                   symbol_font_size_pt,bead_colour,finishing,three_sides";
     let rows = records(text);
-    assert_eq!(rows[0], header.split(',').chain(["spots_or_studs", "symbol_text", "run_sizes_mm"]).chain(["root_insert"]).collect::<Vec<_>>());
+    assert_eq!(rows[0], header.split(',').chain(["spots_or_studs", "symbol_text", "run_sizes_mm", "review"]).chain(["root_insert"]).collect::<Vec<_>>());
     assert!(text.starts_with("\"id\",\"number\"") && text.ends_with("\"\"\n") && !text.contains('\r'), "{text}");
     assert_eq!(rows.len(), 4);
     assert!(rows.iter().all(|row| row.len() == rows[0].len()));
@@ -591,10 +591,13 @@ fn a_weld_along_a_closed_sketch_path_is_all_around_by_itself_w979p() {
     };
     check(&mut s, "weld.create", "three lines", fillet(&along(&four[..3])), (false, false));
     check(&mut s, "weld.create", "off", with(fillet(&contour), "all_around", json!(false)), (false, false));
+    let (open, off) = (s.doc.welds[0].id, s.doc.welds[1].id);
     check(&mut s, "weld.create", "four lines", fillet(&along(&four)), (true, true));
     check(&mut s, "weld.create", "the contour", fillet(&contour), (true, true));
     check(&mut s, "weld.create", "a length of it", with(fillet(&contour), "extent", json!([5, 20])), (true, false));
     check(&mut s, "weld.create", "a layer", json!({"weld_type":"surfacing","size":{"t":2},"path":contour}), (false, false));
+    check(&mut s, "weld.like", "like the open one", json!({"id":open,"path":contour}), (true, true));
+    check(&mut s, "weld.like", "like the one kept off", json!({"id":off,"path":along(&four)}), (false, false));
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -773,10 +776,26 @@ fn an_other_side_laid_in_other_passes_lists_its_own_w475() {
     assert_eq!((of(1), of(2)), (["1;2;2;3", "4", "8"].map(String::from), ["1", "1", "1"].map(String::from)));
 }
 
+/// B29-U1: an other side of another weld type is listed as that type, in the JSON and in its CSV row.
+#[test]
+fn the_other_side_s_own_weld_lists_its_own_type_w455() {
+    use solidcraft_doc::weld::WeldOtherSide;
+    let mut s = Session::default();
+    let tacks = WeldOtherSide { weld_type: "tack".into(), size: [("l".to_string(), 5.), ("e".to_string(), 40.)].into(), ..WeldOtherSide::default() };
+    weld(&mut s, 7, 1, WeldSettings { both_sides: true, other_side: Some(tacks), ..WeldSettings::default() });
+    let list: Value = serde_json::from_str(run(&mut s, json!({}))["text"].as_str().unwrap()).unwrap();
+    let sides = &list["welds"][0]["sides"];
+    assert_eq!((sides[0].get("weld_type"), &sides[1]["weld_type"], &sides[1]["size"]["l"]), (None, &json!("tack"), &json!(5.)), "{sides}");
+    let rows = records(run(&mut s, json!({"format": "csv"}))["text"].as_str().unwrap());
+    let column = rows[0].iter().position(|name| name == "weld_type").unwrap();
+    assert_eq!((rows[1][column].as_str(), rows[2][column].as_str()), ("fillet", "tack"));
+}
+
 /// B29-3: a weld with a weld of its own on the other side lists that side's own size, not the arrow
 /// side's twice.
 #[test]
 fn the_other_side_s_own_weld_lists_its_own_size() {
+    use solidcraft_doc::weld::WeldOtherSide;
     let sized = |a: f64| WeldSettings { size: [("a".to_string(), a)].into_iter().collect(), ..WeldSettings::default() };
     let mut s = Session::default();
     weld(&mut s, 7, 1, WeldSettings { both_sides: true, other_side: Some(WeldOtherSide::of(&sized(3.))), ..sized(5.) });
@@ -1036,6 +1055,7 @@ fn a_contact_surface_weld_weighs_nothing_as_filler() {
 /// W478: a side continuous beside an intermittent one lists no row of its own, the other its own.
 #[test]
 fn each_side_lists_its_own_lengths_w478() {
+    use solidcraft_doc::weld::WeldOtherSide;
     let mut s = Session::default();
     let other = WeldOtherSide { spans: Some(Some(WeldSpans { count: 3, length_mm: 20., pitch_mm: 40. })), ..WeldOtherSide::default() };
     weld(&mut s, 7, 1, WeldSettings { both_sides: true, other_side: Some(other), ..WeldSettings::default() });

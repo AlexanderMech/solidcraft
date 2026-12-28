@@ -16,6 +16,11 @@ fn no_level_back() -> WeldNote {
     WeldNote { text: NO_LEVEL_BACK.to_owned(), warning: false }
 }
 
+/// Whether the notices `told` of a weld asked on the other side say that it is laid on the arrow side instead.
+pub(super) fn laid_there(told: &[WeldNotice]) -> bool {
+    told.iter().any(|n| matches!(n, WeldNotice::Groove(note) if note.text == NO_LEVEL_BACK))
+}
+
 /// One plate's arrow-side faces and its groove faces.
 type PlateSide = (Vec<usize>, Vec<usize>);
 
@@ -45,6 +50,10 @@ pub(super) fn settled(
         return (sides, None);
     }
     let bodies = pair.map(|p| parts[p].1);
+    // (rolled plates end to end: read as flat ones, their other side was the end of their arc)
+    if super::part_way_round(bodies, sides.each_ref().map(|(outer, gap)| (outer.as_slice(), gap.as_slice()))).is_some() {
+        return touching(bodies, groove, pair, sides, other_side);
+    }
     let reads = read_plate(bodies[0], bodies[1]).zip(read_plate(bodies[1], bodies[0])).map(|(a, b)| [a, b]);
     let Some((reads, gaps)) = reads.and_then(|reads| {
         let gaps = [one_gap_face(&reads[0])?, one_gap_face(&reads[1])?];

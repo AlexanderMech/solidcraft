@@ -64,15 +64,6 @@ impl Foot {
     }
 }
 
-impl Foot {
-    /// Whether a click at `p` is on this foot or on the stud standing on it, not below the face.
-    pub(super) fn holds(&self, p: [f64; 3]) -> bool {
-        let (off, reach) = (vsub(p, self.at), self.radius + TOUCH);
-        let below = dot(off, self.down);
-        below <= TOUCH && dot(off, off) - below * below <= reach * reach
-    }
-}
-
 /// The studs of one weld as laid, a collar each, without the ones whose foot would overlap that of a stud
 /// laid before: each is told, with the stud there.
 pub(super) fn apart(built: BuiltWeld) -> BuiltWeld {

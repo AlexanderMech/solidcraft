@@ -46,7 +46,7 @@ pub(super) fn butt(s: &WeldSettings, parts: &[(&str, &Body)]) -> Option<Result<B
         faces.is_some_and(|faces| faces.iter().any(|&f| flush(f as usize))) && p.at.is_some_and(|q| to_segment(q, j.path) <= DEFAULT_REACH_MM)
     };
     let here = picks.iter().all(|p| seams.iter().any(|j| on(p, j)))
-        && seams.iter().all(|j| j.arc.is_none() && touching(j) && told::edge_joint(pair, j, &joints) && !cut(pair, j));
+        && seams.iter().all(|j| j.arc.is_none() && touching(j) && (told::edge_joint(pair, j, &joints) || told::flat_mitre(pair, j)) && !cut(pair, j));
     here.then(|| laid(s, pair, &seams))
 }
 

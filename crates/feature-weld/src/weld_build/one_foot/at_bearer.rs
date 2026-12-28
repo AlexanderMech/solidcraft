@@ -436,6 +436,7 @@ pub(in crate::weld_build) fn at_own_bearers(s: &WeldSettings, parts: &[(&str, &B
     }
     (!out.is_empty()).then_some(out)
 }
+
 /// How many tacks what is told of a tack weld places, the ones left out too.
 pub(in crate::weld_build) fn tacks_placed(told: &[WeldNotice]) -> usize {
     told.iter().map(|n| if let WeldNotice::Sections { sections, .. } = n { sections.len() } else { 0 }).sum()

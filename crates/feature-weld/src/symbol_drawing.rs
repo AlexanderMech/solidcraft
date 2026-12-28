@@ -162,8 +162,8 @@ impl Kind {
 
     /// Whether `convention` puts how many there are in brackets outside the sign, not beside it
     /// ([`crate::symbol_standard::Lengths::counted_outside`]).
-    fn counted_outside(self, convention: Convention) -> bool {
-        convention == Convention::AwsA2_4_2020 && matches!(self, Self::Plug | Self::Seam | Self::ResistanceSeam | Self::Stake | Self::Stud)
+    pub fn counted_outside(self, convention: Convention) -> bool {
+        convention.standard().lengths.counted_outside.contains(&self)
     }
 
     /// A spot weld, made by resistance or by fusion.
@@ -172,7 +172,7 @@ impl Kind {
     }
 
     /// Drawn on the middle of the reference line, whichever side it is given on.
-    fn is_centred(self) -> bool {
+    pub fn is_centred(self) -> bool {
         matches!(self, Self::ResistanceSpot | Self::ResistanceSeam)
     }
 }

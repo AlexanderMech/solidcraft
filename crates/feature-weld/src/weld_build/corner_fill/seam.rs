@@ -610,7 +610,6 @@ impl Seam<'_> {
         }
     }
 
-
     /// The weld `s` in the corner whose flush fill is `flush`, and on up this seam where that is picked; on the seam alone without one.
     fn laid(&self, s: &WeldSettings, (parts, part): (&[(&str, &Body)], usize), flush: Option<BuiltWeld>) -> Option<BuiltWeld> {
         let depth = relief::depth_asked(s);

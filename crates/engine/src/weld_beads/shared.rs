@@ -6,12 +6,12 @@
 //! (`weld.to_bodies`) keeps its place among them. Where two fillets end at an outside corner of a part, bare between
 //! them, the later one runs on round it to the other ([`turned`]).
 
-use super::{Aabb3, Building, Built, CLEAR_MM, WeldBeads, apart, build, cut_short, deposited_only, region, shape_of};
+use super::{Aabb3, Building, Built, WeldBeads, apart, build, cut_short, shape_of};
 use crate::Session;
 use solidcraft_doc::kernel::Body;
 use solidcraft_doc::weld::{WeldRecord, WeldSettings};
 use solidcraft_doc::weld_build::{
-    BuiltWeld, LessShared, TOUCH, WeldNotice, end_corners, joints_laid, less_shared, round_corner, smooth_corners, still_bare,
+    LessShared, TOUCH, WeldNotice, end_corners, joints_laid, less_shared, round_corner, smooth_corners, still_bare,
 };
 use solidcraft_doc::weld_follow::{follow_picks, weld_workers};
 use solidcraft_doc::{ModelBody, ModelState};
@@ -256,11 +256,6 @@ impl Shared {
         self.left.get(&id).filter(|(of, _)| same(&of.own, beads)).map(|(_, cut)| told_of(cut)).unwrap_or_default()
     }
 
-    /// The cut kept for weld `id`, where it is `against`'s.
-    fn kept(&self, id: u64, against: &Against) -> Option<LessShared> {
-        self.left.get(&id).filter(|(of, _)| of.is(against)).map(|(_, cut)| cut.clone())
-    }
-
     /// Whether anything is [`Shared::told`].
     fn tells(&self) -> bool {
         self.left.values().any(|(_, cut)| cut.refused > 0 || cut.steps > 0 || cut.bare > 0)
@@ -352,7 +347,7 @@ fn told_of(cut: &LessShared) -> Vec<WeldNotice> {
 }
 
 /// The boxes of `built`'s `count` beads as they were measured with them, and moved with them since: the last of its
-/// [`region`]. (After a turn a box is a little larger than the bead's own, which is measured where it is cut: measured
+/// [`super::region`]. (After a turn a box is a little larger than the bead's own, which is measured where it is cut: measured
 /// here, a turned weldment's beads held the window thread.)
 fn bead_boxes(built: &Built, count: usize) -> Option<&[Aabb3]> {
     let region = built.region.as_ref()?;

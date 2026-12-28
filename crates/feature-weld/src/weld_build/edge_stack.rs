@@ -218,6 +218,11 @@ pub(super) fn behind_told(joints: &[FoundJoint], left: &[FoundJoint], alone: boo
     std::iter::once(words).chain(alone.then_some(WeldNotice::BeadsLaid { beads: left.len(), length })).collect()
 }
 
+/// Whether `notice` is the words of [`behind_told`].
+pub(super) fn tells_behind(notice: &WeldNotice) -> bool {
+    matches!(notice, WeldNotice::Curved(told) if told.starts_with(BEHIND))
+}
+
 /// Whether the straight joint `k` runs on the line of `j`, open to the same side.
 pub(super) fn in_line(j: &FoundJoint, k: &FoundJoint) -> bool {
     let Some(along) = vunit(vsub(j.path[1], j.path[0])) else { return false };

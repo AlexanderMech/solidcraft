@@ -16739,6 +16739,61 @@ fn a_fillet_s_size_is_taken_up_to_an_edge_a_face_or_a_vertex() {
     assert!(near(size_up_to(&s, &[("tee", &tee)], "z", &bare([12.0, 0.0, 8.0])), 8.0));
 }
 
+/// W477: the size up to a pick is the leg of the side the weld is on, not always of the side picked.
+#[test]
+fn a_fillet_s_size_up_to_a_pick_is_measured_on_the_side_it_is_on_w477() {
+    use super::{other_side_alone, size_up_to};
+    // a web (x -4 to 4) on a plate that ends 8 off its right face and 26 off its left one, and on the left
+    // a step whose near face is 12 off the web
+    let [web, base] = [block([-4.0, -20.0, 8.0], [4.0, 20.0, 40.0]), block([-30.0, -20.0, 0.0], [12.0, 20.0, 8.0])];
+    let step = block([-20.0, -20.0, 8.0], [-16.0, 20.0, 18.0]);
+    let parts = [("web", &web), ("base", &base), ("step", &step)];
+    let point =
+        |p: [f64; 3]| WeldPick { point: Some(p), edge: None, face: None, body: None, index: None, name: None, from_edges: None, source: None };
+    let p = [-16.0, 5.0, 12.0];
+    let wall = face("step", face_at(&step, [1.0, 0.0, 0.0], p), p);
+    let (right, left, top) = (point([12.0, 20.0, 8.0]), point([-30.0, 20.0, 8.0]), point([-4.0, 20.0, 40.0]));
+    let near = |r: Result<f64, WeldBuildRefusal>, want: f64| matches!(r, Ok(v) if (v - want).abs() < 1e-9);
+    // the joint picked on the right, by its two faces and by the web's foot edge
+    let (w, b, foot) = ([4.0, 0.0, 20.0], [8.0, 0.0, 8.0], [4.0, 0.0, 8.0]);
+    let by_faces = vec![face("web", face_at(&web, [1.0, 0.0, 0.0], w), w), face("base", face_at(&base, UP, b), b)];
+    let by_edge = vec![edge_pick("web", web.nearest_edge(foot.into(), 1e-3).unwrap().unwrap().0, foot)];
+    for line in [by_faces, by_edge] {
+        let arrow = saved("fillet", &[("z", 1.0)], vec![("line", line)], |s| (s.face, s.size_by_leg) = ("flat".into(), true));
+        assert!(near(size_up_to(&arrow, &parts, "z", &right), 8.0));
+        assert!(size_up_to(&arrow, &parts, "z", &left).is_err(), "behind the arrow side");
+        let other = WeldSettings { side: "other".into(), ..arrow.clone() };
+        for (key, target, want) in
+            [("z", &left, 26.0), ("a", &left, 26.0 / 2f64.sqrt()), ("z2", &left, 26.0), ("z1", &top, 32.0), ("z", &top, 32.0), ("z", &wall, 12.0)]
+        {
+            let r = size_up_to(&other, &parts, key, target);
+            assert!(near(r.clone(), want), "{key} {target:?}: {r:?}");
+        }
+        assert!(size_up_to(&other, &parts, "z", &right).is_err(), "behind the other side");
+        // the same weld on both sides: on the side the pick stands
+        let both = WeldSettings { both_sides: true, ..arrow.clone() };
+        for (target, want) in [(&right, 8.0), (&left, 26.0), (&wall, 12.0)] {
+            let r = size_up_to(&both, &parts, "z", target);
+            assert!(near(r.clone(), want), "{target:?}: {r:?}");
+        }
+        // a weld of its own there, its face dipping 1.5 under the line between the toes
+        let dips = WeldOtherSide { face: "concave".into(), size: [("a".to_owned(), 3.0), ("h".to_owned(), 1.5)].into(), ..WeldOtherSide::of(&arrow) };
+        let own = WeldSettings { other_side: Some(dips), ..both };
+        assert!(near(size_up_to(&own, &parts, "z", &right), 8.0), "the arrow side's");
+        assert!(near(size_up_to(&other_side_alone(&own, &parts).unwrap(), &parts, "a", &left), 26.0 / 2f64.sqrt() - 1.5));
+    }
+    // a bevelled T: the fillet behind the stem (its uncut face at y 0), up to the base's edge at y -40
+    let (base, stem) = bevelled_t();
+    let parts = [("stem", &stem), ("base", &base)];
+    let bevel = stem.face_hits_by_ray([60.0, 20.0, 6.0], [0.0, -1.0, 0.0]).unwrap()[0];
+    let t = saved("butt", &[("h", 1.0)], vec![("groove", vec![face("stem", bevel.face, bevel.point)])], |s| {
+        (s.groove, s.both_sides) = ("bevel".into(), true);
+        let size = [("a".to_owned(), 4.0)].into();
+        s.other_side = Some(WeldOtherSide { weld_type: "fillet".into(), face: "flat".into(), size, ..WeldOtherSide::of(s) });
+    });
+    assert!(near(size_up_to(&other_side_alone(&t, &parts).unwrap(), &parts, "z", &point([60.0, -40.0, 0.0])), 40.0));
+}
+
 /// FO26: a fillet's size taken up to a step standing on the plate, a part of its own, the joint
 /// picked as the web's foot edge: the step's foot edge, its face, its corner and a point along its
 /// foot all give the leg up to it, though none lies on the web's own faces.
@@ -20414,6 +20469,18 @@ fn a_fillet_all_around_a_tube_or_box_section_keeps_its_side_the_other_being_insi
     }
     let both_ways = beads("section", &section, &|s| (s.all_around, s.both_sides) = (true, true));
     assert!((volume(&both_ways) - v_out - v_in).abs() < 1e-6 * v_out, "box both: {} against {v_out} + {v_in}", volume(&both_ways));
+    // W471: legs 5 outside and a weld of its own, legs 4, inside: each still runs all the way round. Inside,
+    // by hand: 4 prisms of 34 x 8 less 4 mitred corners of 4³/3 = 1002.667
+    let five = volume(&beads("section", &section, &|s| {
+        s.all_around = true;
+        s.size.insert("z".into(), 5.0);
+    }));
+    let own = volume(&beads("section", &section, &|s| {
+        s.other_side = Some(WeldOtherSide::of(s));
+        (s.all_around, s.both_sides) = (true, true);
+        s.size.insert("z".into(), 5.0);
+    }));
+    assert!((own - five - 1002.667).abs() < 1.0, "box, each side its own: {own} against {five} + 1002.667");
 }
 
 /// W572: rings round the foot of a tube, 20 outside and 16 inside, on a plate, by Pappus: the section times 2 pi times its

@@ -1996,6 +1996,28 @@ fn the_builder_s_sentences_are_told_in_the_user_s_language_h76() {
     assert_eq!(said::told(unknown, japanese), unknown);
 }
 
+/// W47: spot 2 holds the size at 2 mm and the panel's own line says how near its edge it lies: the rule's notice of
+/// that spot is left out beside it, in an inch design too, and is back once a size is typed or another spot holds it.
+#[test]
+fn a_spot_near_an_edge_is_told_once_w47() {
+    use solidcraft_engine::doc::weld_build::{Held, Short, SpotRule, WeldNotice as Built};
+    let rule = Built::SpotRule(SpotRule::Edge { spot: 2, found: Short { is: 1.0, least: 2.5 }, metal: Default::default() });
+    for unit in [("mm", 1.0), ("in", 25.4)] {
+        let mut state = WeldDialog::default();
+        state.panel.pick_type(WeldType::Spot);
+        state.panel.unit = (unit.0.into(), unit.1);
+        state.panel.size.d = "2".into();
+        state.panel.spot_proposed = Some("2".into());
+        state.panel.built = std::sync::Arc::from([rule.clone()]);
+        state.notes = vec!["another".into(), solidcraft_engine::weld_beads::in_unit(&rule.text().unwrap(), unit.0, unit.1)];
+        for (spot, d, told) in [(2, "2", 1), (1, "2", 2), (2, "3", 2)] {
+            state.panel.spot_held = Some(Held { proposed: 6.12, spot, room: 1.0 });
+            state.panel.size.d = d.into();
+            assert_eq!(notes(&state).len(), told, "{unit:?}, spot {spot}, {d}");
+        }
+    }
+}
+
 /// B25-U2: a resistance seam's nugget and its depth reach weld.create, the depth typed in % as the
 /// fraction kept (30 % is 0.3, none typed half); on sheets that cannot take it only its marks do.
 #[test]

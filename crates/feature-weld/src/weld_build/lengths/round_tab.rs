@@ -10,7 +10,8 @@ use solidcraft_kernel::Body;
 use super::{ALONG, Path, Placement, Whole, first_pick, lay, off_bead, picked, placement, whole, whole_of};
 use crate::weld::WeldSettings;
 use crate::weld_build::{
-    BuiltWeld, WeldTask, across_a_butt, corner_of, face_round_a_tab, out_of_parts, round_groove, slots,
+    BuiltWeld, WeldNotice, WeldTask, across_a_butt, corner_of, edge_face, face_round_a_tab, let_in, out_of_parts, round_groove, sharp_told, slots,
+    tells_sharp,
 };
 use crate::weld_tab_slot::{TabInSlot, slot_cap_beside, slot_groove};
 

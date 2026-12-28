@@ -4315,9 +4315,6 @@ fn turned_gap(a: &Profile, b: &Profile) -> Option<f64> {
 /// The cuts at the start and the end of one joint's bead, and how far it is carried on for each.
 type WallCuts = [Option<(WallCut, f64)>; 2];
 
-/// The cuts at the start and the end of one joint's bead, and how far it is carried on for each.
-type WallCuts = [Option<(WallCut, f64)>; 2];
-
 /// Per joint, for its start and its end, the cut that ends its bead along the side of the part it
 /// crosses there ([`side_cut`]) and how far the bead is carried on past the joint for it. None for
 /// an end no span of `spans` reaches, one with a shape of its own (`ends`), and one joined at a corner

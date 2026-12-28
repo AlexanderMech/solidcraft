@@ -67,6 +67,18 @@ fn projects(s: &WeldSettings) -> bool {
     s.weld_type == "spot" && s.process.as_deref().is_some_and(|p| p.starts_with("23"))
 }
 
+/// The projections of `s` for its symbol's tail, in the design's unit, where they are not round: no standard has a sign
+/// for their shape, so by the type code of ISO 8167:2021 clause 6 with their sizes.
+pub(crate) fn note(s: &WeldSettings, mm_per_unit: f64) -> Option<String> {
+    let form = s.projection.filter(|_| projects(s))?;
+    let d = *s.size.get("d")?;
+    let written = |mm: f64| format!("{}", (mm / mm_per_unit * 1000.0).round() / 1000.0);
+    Some(match form {
+        ProjectionForm::Long { length, .. } => format!("projection EP {}\u{d7}{}", written(d), written(length)),
+        ProjectionForm::Ring { inner } => format!("projection RP {}, inner {}", written(d), written(inner)),
+    })
+}
+
 /// Refuses a shape on another weld than a spot, and sizes out of range. (How they go with `d` the builder says.)
 pub(crate) fn check(s: &WeldSettings) -> Result<(), String> {
     let good = match s.projection {

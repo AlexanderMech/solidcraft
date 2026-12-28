@@ -9,12 +9,14 @@
 use std::f64::consts::{SQRT_2, TAU};
 
 use cad_geom::det::DetMath;
+use cad_geom::profile::Seg2Geom as _;
 use cad_geom::track::Track;
+use cad_geom::vec_geom::Vec2Geom as _;
 use solidcraft_kernel::api::{Plane, Region2, Seg2, Vec2, Vec3};
 use solidcraft_kernel::{Body, FaceSurface, face_surface, revolve};
 
 use super::{
-    BLEND_OVERLAP, BuiltWeld, Picked, ROOT_GAP, Result, TOUCH, WeldBuildRefusal, WeldNotice, all_touch, arr, boxes_beyond, cross,
+    BLEND_OVERLAP, BuiltWeld, Picked, ROOT_GAP, Result, TOUCH, WeldBuildRefusal, WeldNotice, all_touch, arr, boxes_beyond, comes_out, cross, deep,
     direct, dot, end_shapes, faced_section, fillet_faces, fillet_size, keep_clear, picked_as_saved, ring_feet, rotate_about_m, row_of, sections_told,
     vadd, vscale, vsub, vunit, wants_passes,
 };
@@ -149,7 +151,9 @@ impl Lying {
         let from = turn(wide, rise);
         let wire = Seg2::Arc { center: Vec2::new(r, middle), radius: r, start: from, sweep: turn(near, low) - from };
         let region = faced_section(root, toes, [vec![Seg2::Line { a: toes[0], b: root }], vec![wire]], face, run_out)?;
-        Some(Section { region, reach, inside: [0.1 * up, middle + side * (r + 0.1 * along)] })
+        let corner = Vec2::new(0.0, middle + side * r);
+        let wire = (Vec2::new(r, middle), r);
+        Some(Section { region, reach, inside: [0.1 * up, middle + side * (r + 0.1 * along)], wire, toes, corner, face })
     }
 
     /// Whether the leg on the flat face, `reach` out from under the wire's middle, has its toe on it somewhere: over
@@ -178,12 +182,47 @@ impl Lying {
     }
 }
 
+impl Section {
+    /// It in one with the root of a penetration `asked`, no deeper than its two parts hold, and what the user is told of
+    /// the one asked. `walls`: how thick the flat face's part is, and the wire's own wall, each with its part's name.
+    fn fused(self, asked: f64, walls: [(f64, &str); 2]) -> (Section, Option<WeldNotice>) {
+        const ALONG: usize = 64;
+        let root = |deep: f64| deep::under_legs(self.toes, self.corner, self.face, deep);
+        if let Err(why) = root(asked) {
+            return (self, Some(why));
+        }
+        // how far the root goes in under the flat face (x up off it) and under the wire's skin; no root, nothing comes out
+        let depths = |deep: f64| -> Option<[f64; 2]> {
+            let (arc, (middle, r)) = (*root(deep).ok()?.outer.segs.first()?, self.wire);
+            let near = (0..=ALONG).map(|k| arc.point_at(k as f64 / ALONG as f64).dist(middle)).fold(f64::INFINITY, f64::min);
+            Some([-arc.bounds().min.x, r - near])
+        };
+        let held_by = |k: usize| deep::deepest(asked, |deep| depths(deep).is_none_or(|depth| depth[k] <= walls[k].0 + 1e-6));
+        let (under, wire) = (held_by(0), held_by(1));
+        let (deep, part) = if wire < under { (wire, walls[1].1) } else { (under, walls[0].1) };
+        let held = |built| WeldNotice::PenetrationHeld { asked, built, part: part.to_owned() };
+        if root(deep).is_err() {
+            return (self, Some(held(None)));
+        }
+        match deep::beside_round(self.region.clone(), self.toes, self.corner, self.face, deep) {
+            Ok(region) => (Section { region, ..self }, (deep < asked).then(|| held(Some(deep)))),
+            Err(why) => (self, Some(why)),
+        }
+    }
+}
+
 struct Section {
     region: Region2,
     /// How far out from under the wire's middle the bead reaches along the flat face.
     reach: f64,
     /// A point of the bead just out of its corner: up off the face, out from the axis.
     inside: [f64; 2],
+    /// The wire's middle and its radius.
+    wire: (Vec2, f64),
+    /// Its toes on the flat face and up the wire, the corner its legs are measured from, and its face as laid.
+    toes: [Vec2; 2],
+    corner: Vec2,
+    face: FilletFace,
 }
 
 /// The fillet of `s` along each ring its picks name ([`found`]), on the side clicked, the other one, or
@@ -255,9 +294,25 @@ fn bead(s: &WeldSettings, parts: &[(&str, &Body)], ring: &Lying, side: f64, seco
             best.ok_or(NO_ROOM)?
         }
     };
-    if s.size.contains_key("s") {
-        notices.push(WeldNotice::PenetrationNotDrawn);
-    }
+    let section = match s.size.get("s") {
+        Some(&deep) => {
+            const OFF: f64 = 0.05;
+            // (each read in from the corner: down through the flat face's part, and into the wire's side at its widest)
+            let thick = |part: usize, from: P3, into: P3| {
+                let (name, body) = parts[part];
+                (comes_out(body, vadd(from, vscale(into, OFF)), into).map_or(f64::INFINITY, |(far, ..)| far + OFF), name)
+            };
+            let corner = vadd(ring.foot, vscale(ring.start, ring.major + side * ring.minor));
+            let walls = [
+                thick(ring.parts[1], corner, vscale(ring.n, -1.0)),
+                thick(ring.parts[0], vadd(corner, vscale(ring.n, ring.minor)), vscale(ring.start, -side)),
+            ];
+            let (section, told) = section.fused(deep, walls);
+            notices.extend(told);
+            section
+        }
+        None => section,
+    };
     let failed = || WeldBuildRefusal::NotBuiltYet("a fillet along this ring");
     // measured along the corner under the wire's widest point
     let radius = ring.major + side * ring.minor;

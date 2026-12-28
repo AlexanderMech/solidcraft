@@ -22,7 +22,7 @@ use solidcraft_kernel::{
 
 use super::{
     Asking, BuiltWeld, GAP_SLACK, OFF_JOINT, Picked, TOUCH, WeldNotice, arr, beside, boxes_beyond, build_touching, carried, distance_within,
-    fillet_joints, fillet_size, joint_faces, level, on_face, picked, run_length, sunk_under,
+    fillet_joints, fillet_size, fillet_throat, joint_faces, level, on_face, picked, run_length, sunk_under,
 };
 use crate::weld::{WeldPick, WeldSettings};
 use crate::weld_fillet::{FilletPick, FilletSize};

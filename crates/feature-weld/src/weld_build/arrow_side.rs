@@ -6,7 +6,7 @@
 
 use solidcraft_kernel::{Body, edge_circle};
 
-use super::{Picked, PlateRead, TOUCH, Up, arr, arrow_up, dot, faces_beside, from_axis, on_face, opens_to_a_side, read_plate, vscale, vunit};
+use super::{Picked, PlateRead, TOUCH, Up, WeldNotice, arr, arrow_up, dot, faces_beside, from_axis, on_face, opens_to_a_side, read_plate, vscale, vunit};
 use crate::weld_groove::WeldNote;
 
 /// Told of the other side alone where the two parts have none at one level ([`opposite`], [`round_opposite`]).

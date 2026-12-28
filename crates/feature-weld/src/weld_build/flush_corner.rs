@@ -10,7 +10,7 @@ use solidcraft_kernel::extrude_planar_regions;
 
 use super::{
     BuiltWeld, DEFAULT_REACH_MM, FoundJoint, GAP_SLACK, JointKind, MARK_HEIGHT, Picked, Result, TOUCH,
-    WeldBuildRefusal, WeldNotice, bevels, cross, dot, joints_between, picked, run_length, standing_face_to_face, to_segment, touching, vadd, vscale, vsub, vunit,
+    WeldBuildRefusal, WeldNotice, bevels, cross, dot, find_joints, joints_between, picked, run_length, to_segment, told, touching, vadd, vscale, vsub, vunit,
     wants_passes,
 };
 use crate::weld::{BACKING_ROOTS, FLARE_GROOVES, WeldSettings};
@@ -33,6 +33,7 @@ pub(super) fn butt(s: &WeldSettings, parts: &[(&str, &Body)]) -> Option<Result<B
         return None;
     }
     let (pair, seams, order) = joints_between(s, parts, Some(JointKind::Flush), "a butt weld needs two plates").ok()?;
+    let joints = find_joints(pair, DEFAULT_REACH_MM).ok()?;
     let mut picks = picked(s, "groove", parts).ok()?;
     picks.extend(picked(s, "area", parts).ok()?);
     // (a flush face, or an edge of one no farther from the seam than a joint is looked for)
@@ -45,7 +46,7 @@ pub(super) fn butt(s: &WeldSettings, parts: &[(&str, &Body)]) -> Option<Result<B
         faces.is_some_and(|faces| faces.iter().any(|&f| flush(f as usize))) && p.at.is_some_and(|q| to_segment(q, j.path) <= DEFAULT_REACH_MM)
     };
     let here = picks.iter().all(|p| seams.iter().any(|j| on(p, j)))
-        && seams.iter().all(|j| j.arc.is_none() && touching(j) && standing_face_to_face(pair[j.faces[0].part], j) && !cut(pair, j));
+        && seams.iter().all(|j| j.arc.is_none() && touching(j) && told::edge_joint(pair, j, &joints) && !cut(pair, j));
     here.then(|| laid(s, pair, &seams))
 }
 

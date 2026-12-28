@@ -76,7 +76,7 @@
 //! ([`nugget_builds`]), is not built yet; a seam whose faces turn past a quarter turn from the
 //! start's line (round most of a tube, say) is refused: split it where the sheet curves away.
 
-use crate::weld_surfacing::one_skin;
+use crate::weld_surfacing::{one_skin, skin_normal};
 use cad_geom::det::DetMath;
 use cad_geom::over_face::Place;
 use cad_geom::round_dome;
@@ -238,6 +238,26 @@ pub fn proposed_seam_pitch(thicknesses: &[f64]) -> Option<f64> {
     }
     let near = WELDS_PER_INCH.iter().min_by(|a, b| (a.0 - thin).abs().total_cmp(&(b.0 - thin).abs()))?;
     Some(25.4 / near.1)
+}
+
+/// How many spots `width` wide `look` lays at `site`, and their pitch along it (mm), where each stands clear of the
+/// next: spots in series for the symbol (ISO 2553:2019 5.8). None for a band, and for spots that overlap: a seam (5.9).
+///
+/// # Errors
+/// [`SeamRefusal::Invalid`] for a path or a pitch no seam is laid on.
+pub fn spots_in_series(site: &SeamSite, width: f64, look: SeamLook) -> Result<Option<(u16, f64)>> {
+    let SeamLook::Spots { pitch } = look else { return Ok(None) };
+    let tol = profiles::zone_tolerance()?;
+    let [n, _] = affine::orthonormal_axes(site.normal, [1.0, 0.0, 0.0])?;
+    let laid = lay(site.start, &site.path, n, tol)?;
+    let spots = stations(&laid, pitch, tol)?;
+    if neighbours(&spots).iter().any(|d| *d < width - CLEAR / 2.0) {
+        return Ok(None);
+    }
+    let start = start_of(&laid)?;
+    let closed = laid.last().is_some_and(|piece| len(sub(piece.ends().1, start)) <= tol);
+    let pitch = if closed { laid.iter().map(Laid::length).sum::<f64>() / spots.len().max(1) as f64 } else { pitch };
+    Ok(u16::try_from(spots.len()).ok().map(|count| (count, pitch)))
 }
 
 /// The radius `r` of round spots whose neighbours lie `apart`, held under half of that where two would

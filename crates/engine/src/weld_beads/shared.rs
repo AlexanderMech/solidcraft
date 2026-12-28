@@ -6,12 +6,12 @@
 //! (`weld.to_bodies`) keeps its place among them. Where two fillets end at an outside corner of a part, bare between
 //! them, the later one runs on round it to the other ([`turned`]).
 
-use super::{Aabb3, Building, Built, WeldBeads, apart, build, cut_short, shape_of};
+use super::{Aabb3, Building, Built, CLEAR_MM, WeldBeads, apart, build, cut_short, deposited_only, region, shape_of};
 use crate::Session;
 use solidcraft_doc::kernel::Body;
 use solidcraft_doc::weld::{WeldRecord, WeldSettings};
 use solidcraft_doc::weld_build::{
-    LessShared, TOUCH, WeldNotice, end_corners, joints_laid, less_shared, round_corner, smooth_corners, still_bare,
+    BuiltWeld, LessShared, TOUCH, WeldNotice, end_corners, joints_laid, less_shared, round_corner, smooth_corners, still_bare,
 };
 use solidcraft_doc::weld_follow::{follow_picks, weld_workers};
 use solidcraft_doc::{ModelBody, ModelState};
@@ -368,8 +368,8 @@ impl WeldBeads {
             if let Some(bodies) = bodies.get(id) {
                 return Some((*id, true, bodies.iter().collect()));
             }
-            let built = self.built.get(id).filter(|b| b.failed.is_none() && takes_part(&b.settings))?;
-            let there = !self.early.contains(id);
+            let built = self.built.get(id).filter(|b| b.lost() == 0 && takes_part(&b.settings))?;
+            let there = !self.early.contains(id) && self.put_aside(*id).is_none();
             Some((*id, false, built.beads.as_deref().ok().filter(|_| there)?.iter().map(|b| &b.body).collect()))
         };
         let metal: Vec<(u64, bool, Vec<&Body>)> = made.iter().filter_map(laid).collect();
@@ -519,8 +519,8 @@ impl Session {
             let beads = if made {
                 bodies.remove(&w.id)?
             } else {
-                let there = !w.suppressed && !held.early.contains(&w.id);
-                let built = held.built.get(&w.id).filter(|b| there && b.failed.is_none())?;
+                let there = !w.suppressed && !held.early.contains(&w.id) && held.put_aside(w.id).is_none();
+                let built = held.built.get(&w.id).filter(|b| there && b.lost() == 0)?;
                 built.beads.as_ref().ok()?.iter().map(|b| b.body.clone()).collect()
             };
             Some(CornerNeighbour { settings: w.settings.clone(), beads, made })

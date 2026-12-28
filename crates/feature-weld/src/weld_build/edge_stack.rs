@@ -248,6 +248,11 @@ pub(super) fn edge_not_picked(bare: &[[[f64; 3]; 2]]) -> Option<WeldNotice> {
     (!bare.is_empty()).then(|| WeldNotice::Curved(format!("{GOES_ON} {}. Click its edge on the seam too to weld it.", lengths.join(", "))))
 }
 
+/// Whether `notice` is one of [`not_picked`]'s.
+pub(super) fn tells_not_picked(notice: &WeldNotice) -> bool {
+    matches!(notice, WeldNotice::Curved(told) if told.starts_with(GOES_ON))
+}
+
 /// Whether the face `p` picks for an edge weld lies at an inside corner of `joints`, nearer than the
 /// flush `joint` elsewhere on the parts: a lap's step picked is not the sheets' flush sides (B28-7).
 pub(super) fn names_corner(s: &WeldSettings, p: &Picked, joints: &[FoundJoint], joint: &FoundJoint, first: usize, reach: f64) -> bool {

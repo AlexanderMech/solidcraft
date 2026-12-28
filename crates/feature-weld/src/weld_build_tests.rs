@@ -10750,12 +10750,20 @@ fn all_around_a_leaning_sheet_at_its_own_thickness_wraps_its_ends() {
 /// corners turn 120 degrees. Mitred, each square corner is 2 x 15.0620 (the section cut along the plane
 /// midway): 1931.98 + 8 x 15.0620 = 2052.48, five faces a side and none between. Else nine faces a side with its corner: floor, wall, face and two toes; and floor,
 /// face and two toes.
+///
+/// W502b: round the leaning foot too. Its volume is the integral over the exact faces, by a script that gives
+/// the upright foot's 2026.62 and 2052.48 as well (notes, w502b): 2369.15, and 3445.55 under a crown of 1.
+/// The corners beside the side that leans away take a floor toe further out than its ellipse, so that their
+/// throat is the 3 asked: nothing is told of it.
+/// The side that leans over its bead has legs of 3 / cos 22.5 = 3.2472, so its toe would end (3.2472 + 2) x
+/// sin 45 = 3.7103 high; it meets the upright sides', 3 root 2 + 2 = 6.2426 high, all along, and that is told
+/// (24 Dec: "A but notify the user"). The upright sides, 6.9575 at the one end, differ less.
 #[test]
 fn all_around_a_leaning_brace_is_shaped_convex_concave_and_blended() {
     let run = square_run();
     let plate = block([-60.0, -40.0, -8.0], [160.0, 80.0, 0.0]);
     let post = brace(0.0, 70.0);
-    for (name, volume) in [("convex", 3094.9), ("concave", 2552.1), ("blended", 2343.6)] {
+    for (name, volume) in [("convex", 3094.9), ("concave", 2552.1), ("blended", 2369.15)] {
         let (size, edit) = shaped(name);
         let on = if name == "concave" { &plate } else { &run };
         let got = round_the_feet(name, &[("post", &post), ("run", on)], &[("post", [28.0, 0.0, 0.0])], &size, edit);
@@ -10764,12 +10772,27 @@ fn all_around_a_leaning_brace_is_shaped_convex_concave_and_blended() {
         assert_eq!(holds(&got, [28.0, -2.6, 2.6]), name == "convex", "{name}: its crown");
         assert_eq!(holds(&got, [28.0, -2.3, 2.3]), name == "convex", "{name}: over a dip");
         assert_eq!(holds(&got, [28.0, -5.2, 0.05]), name != "convex", "{name}: its toe");
-        assert!(!got.notices.iter().any(|n| matches!(n, WeldNotice::FaceHeightReduced { .. })), "{:?}", got.notices);
-        // blended toes round a leaning foot are still in strips, and told so
-        let told = |n: &WeldNotice| matches!(n, WeldNotice::Curved(why) if why == super::foot::IN_STRIPS);
-        let curved = got.notices.iter().filter(|n| matches!(n, WeldNotice::Curved(_))).count();
-        assert_eq!((curved, got.notices.iter().any(told)), (usize::from(name == "blended"), name == "blended"), "{name}: {:?}", got.notices);
+        // (no strips told either)
+        let changed = |n: &WeldNotice| matches!(n, WeldNotice::Curved(_) | WeldNotice::CornerUnderSize { .. } | WeldNotice::FaceHeightReduced { .. });
+        assert!(!got.notices.iter().any(changed), "{:?}", got.notices);
+        let raised: Vec<&WeldNotice> = got.notices.iter().filter(|n| matches!(n, WeldNotice::WallToeRaised { .. })).collect();
+        assert_eq!(raised.len(), usize::from(name == "blended"), "{name}: {:?}", got.notices);
+        if name == "blended" {
+            let [WeldNotice::WallToeRaised { asked, built }] = raised[..] else { panic!("{raised:?}") };
+            assert!((asked - 3.7103).abs() < 1e-3 && (built - 6.2426).abs() < 1e-3, "{asked} {built}");
+            let text = raised[0].text().unwrap();
+            assert!(text.contains("6.24 mm high instead of the 3.71 mm"), "{text}");
+            about(name, &got, volume, 1e-4);
+            assert_eq!(got.bodies[0].face_count(), 36, "{name}");
+        }
     }
+    let (size, edit) = shaped("convex");
+    let got = round_the_feet("crowned", &[("post", &post), ("run", &run)], &[("post", [28.0, 0.0, 0.0])], &size, |s| {
+        edit(s);
+        (s.blend_toes, s.overlap) = (true, Some(2.0));
+    });
+    assert!(!got.notices.iter().any(|n| matches!(n, WeldNotice::Curved(_) | WeldNotice::FaceHeightReduced { .. })), "{:?}", got.notices);
+    about("crowned", &got, 3445.55, 1e-4);
     let (size, edit) = shaped("blended");
     let corners = [[0.0, 5.0, 0.0], [40.0, 5.0, 0.0], [20.0, 5.0 + 1200.0_f64.sqrt(), 0.0]];
     let profile: Vec<Curve> = (0..3).map(|k| Curve::Line { start: corners[k], end: corners[(k + 1) % 3] }).collect();
@@ -11192,7 +11215,8 @@ fn all_around_a_leaning_box_section_wraps_its_rounded_corners() {
     let [tube, plate] = slanted_box_section();
     let parts = [("tube", &tube), ("plate", &plate)];
     let side = 30.0 * std::f64::consts::SQRT_2;
-    for (name, volume) in [("flat", 2549.4), ("convex", 3711.8), ("concave", 3065.3), ("blended", 2815.2)] {
+    // (W502b: blended, the integral over the exact faces, 40 of them: five a side and five a rounded corner)
+    for (name, volume) in [("flat", 2549.4), ("convex", 3711.8), ("concave", 3065.3), ("blended", 2849.76)] {
         let (size, edit) = shaped(name);
         let at: &[[f64; 3]] = if name == "flat" { &[[0.0, -20.0, 0.0], [side, 0.0, 0.0], [-side, 0.0, 0.0]] } else { &[[0.0, -20.0, 0.0]] };
         for &p in at {
@@ -11200,6 +11224,17 @@ fn all_around_a_leaning_box_section_wraps_its_rounded_corners() {
             about(name, &got, volume, 0.01);
             for q in [[40.63, -19.22, 0.4], [40.63, 19.22, 0.4], [-40.63, -19.22, 0.4], [-40.63, 19.22, 0.4], [0.0, -21.5, 1.0]] {
                 assert!(holds(&got, q), "{name} from {p:?}: open at {q:?}");
+            }
+            if name == "blended" {
+                // (its toe goes from one height to the next round the corners: none raised)
+                let told = |n: &WeldNotice| matches!(n, WeldNotice::Curved(_) | WeldNotice::WallToeRaised { .. });
+                assert!(!got.notices.iter().any(told), "{:?}", got.notices);
+                about(name, &got, volume, 1e-4);
+                assert_eq!(got.bodies[0].face_count(), 40, "{name}");
+                // (beside the side that leans away the throat stays a hundredth under the 3 asked, and that is told)
+                let under = got.notices.iter().filter(|n| matches!(n, WeldNotice::CornerUnderSize { .. }));
+                let under: Vec<String> = under.filter_map(|n| n.text()).collect();
+                assert!(matches!(&under[..], [one] if one.contains("the throat is built 2.99 mm instead of the 3.00 mm")), "{under:?}");
             }
         }
     }
@@ -12665,6 +12700,46 @@ fn a_deep_fillet_s_root_is_rounded_toe_to_toe_and_one_with_its_bead_w137() {
     assert!((v - want).abs() < 1e-4 * want, "{v} against {want}");
     assert!(!notices.contains(&WeldNotice::PenetrationNotDrawn));
 }
+
+
+
+
+
+
+/// W106: no curved bead is lost for its root. FT10's square bar on a tube, a 3 with s 5: round its sharp corners the
+/// piece has no root, told. With its edges rounded to 2 the root, 2.4 in behind the wall and more, would turn back over
+/// itself there: the bead goes round each without one, told (a point 0.47 off the sharp edge, 1.3 off the rounded one).
+#[test]
+fn a_curved_bead_stays_where_its_penetration_does_not_go_round_w106() {
+    use solidcraft_kernel::api::{Plane, Vec3};
+    let [sharp, run, _] = ft10();
+    let up = Plane { origin: Vec3::ZERO, x: Vec3::new(1.0, 0.0, 0.0), y: Vec3::new(0.0, 1.0, 0.0) };
+    let round = solidcraft_kernel::cylinder([-226.85, 0.0, 0.0].into(), [1.0, 0.0, 0.0].into(), 30.15, 420.0).unwrap();
+    let rounded = rounded_bar(up, [0.0, -20.0], [40.0, 20.0], 2.0, -2.15, 57.85);
+    let rounded = solidcraft_kernel::boolean(&rounded, &round, BoolOp::Cut).unwrap().unwrap();
+    for (bar, want) in [(&sharp, WeldNotice::PenetrationNotAtCorners), (&rounded, WeldNotice::PenetrationNotDrawn)] {
+        let foot = foot_picks("bar", bar, |q| (q[1].det_hypot(q[2]) - 30.15).abs() < 1e-3);
+        let weld = |size: &[(&str, f64)]| {
+            let s = saved("fillet", size, vec![("line", foot.clone())], |s| (s.face, s.all_around) = ("flat".into(), true));
+            build_weld(&s, &[("bar", bar), ("run", &run)]).unwrap_or_else(|e| panic!("{want:?}: {e}"))
+        };
+        let (bare, got) = (weld(&[("a", 3.0)]), weld(&[("a", 3.0), ("s", 5.0)]));
+        assert!(got.notices.contains(&want), "{want:?}: {:?}", got.notices);
+        assert!(!got.notices.iter().any(|n| matches!(n, WeldNotice::Curved(why) if why.starts_with("No bead"))), "{:?}", got.notices);
+        assert!(volume_of(&got.bodies) > 1.5 * volume_of(&bare.bodies), "{want:?}: hardly a root");
+        for (x, sx) in [(2.0, -1.0), (38.0, 1.0)] {
+            for sy in [-1.0, 1.0] {
+                let y = 18.0 + 3.3 * std::f64::consts::FRAC_1_SQRT_2;
+                let z = (30.15_f64 * 30.15 - y * y).sqrt() + 0.5;
+                let p = [x + 3.3 * std::f64::consts::FRAC_1_SQRT_2 * sx, y * sy, z];
+                assert!(holds(&got, p), "{want:?}: open at the corner {p:?}");
+            }
+        }
+    }
+}
+
+
+
 
 #[test]
 fn a_fillet_round_a_stud_runs_closed_whatever_its_face_ends_or_side() {
@@ -18620,7 +18695,9 @@ fn the_other_side_of_a_pipe_on_a_ball_is_its_inside_w462() {
 /// B44-5: the other side of a lug 10 mm thick on a ring's back (an elbow's) is the arrow side mirrored, at the
 /// size asked: the corner behind it was looked for under the lug, and size z 5 refused with "the largest that
 /// fits is 3.9". By hand: legs 5 in the corner 5 mm off the middle of a round of 30, 11.761 mm2 with its middle
-/// 120.888 mm off the ring's axis, turned as far as the lug is long there (50 mm at 119.580): 598.9 mm3.
+/// 120.888 mm off the ring's axis. The lug is 50 long: the whole leg lies on its side up to 11.576 degrees each
+/// way (25 mm at 124.580 off the axis), 574.5 mm3, and from there to the root's end at 12.068 degrees (25 mm at
+/// 119.580) the leg gets shorter with the side, 5.8 mm3 an end: 586.1 mm3.
 #[test]
 fn the_other_side_of_a_lug_on_an_elbow_is_its_arrow_side_mirrored_w462() {
     let elbow = solidcraft_kernel::torus([0.0; 3].into(), 90.0, 30.0).unwrap();
@@ -18629,7 +18706,7 @@ fn the_other_side_of_a_lug_on_an_elbow_is_its_arrow_side_mirrored_w462() {
     let root = 90.0 + 875.0_f64.sqrt();
     let (index, at) = arcs_round_z(&lug, root, 5.0)[0];
     for (side, both, want, lo_z, hi_z) in
-        [("arrow", false, 598.9, 5.0, 9.85), ("other", false, 598.9, -9.85, -5.0), ("arrow", true, 2.0 * 598.9, -9.85, 9.85)]
+        [("arrow", false, 586.1, 5.0, 9.85), ("other", false, 586.1, -9.85, -5.0), ("arrow", true, 2.0 * 586.1, -9.85, 9.85)]
     {
         let s = saved("fillet", &[("z", 5.0)], vec![("line", vec![edge_pick("lug", index, at)])], |s| {
             (s.face, s.size_by_leg, s.side, s.both_sides) = ("flat".into(), true, side.into(), both);

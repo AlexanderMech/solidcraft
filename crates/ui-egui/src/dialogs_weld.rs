@@ -348,6 +348,30 @@ pub(crate) fn with_preview(app: &SolveApp, world: Arc<ModelState>) -> Arc<ModelS
     shown
 }
 
+/// Whether the clicks `items` lie on a hollow section's end ([`solidcraft_engine::doc::weld_build::on_hollow`]).
+fn on_hollow(world: &ModelState, items: &[Sel]) -> bool {
+    let parts: Vec<(&str, &Body)> = world.bodies.iter().map(|b| (b.name.as_str(), &b.body)).collect();
+    solidcraft_engine::doc::weld_build::on_hollow(&parts, &face_and_edge_picks(items))
+}
+
+/// The faces and edges among the clicks `items`: the part, the index, whether an edge, the point.
+fn face_and_edge_picks(items: &[Sel]) -> Vec<(&str, usize, bool, [f64; 3])> {
+    items
+        .iter()
+        .filter_map(|sel| match sel {
+            Sel::Face { body, index, point } => Some((body.as_str(), *index, false, [point.x, point.y, point.z])),
+            Sel::Edge { body, index, point } => Some((body.as_str(), *index, true, [point.x, point.y, point.z])),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the clicks `items` lie on a touching mitre's seam ([`solidcraft_engine::doc::weld_build::on_mitre`]).
+fn on_mitre(world: &ModelState, items: &[Sel], butt: bool) -> bool {
+    let parts: Vec<(&str, &Body)> = world.bodies.iter().map(|b| (b.name.as_str(), &b.body)).collect();
+    solidcraft_engine::doc::weld_build::on_mitre(&parts, &face_and_edge_picks(items), butt)
+}
+
 /// The weld type a name in weld.create stands for.
 fn type_named(name: &str) -> Option<WeldType> {
     crate::weld_panel::TYPES.iter().find(|t| t.label.strip_prefix("ui.weld.type.") == Some(name)).map(|t| t.weld_type)
@@ -836,6 +860,7 @@ fn follow_picks(app: &mut SolveApp, d: &mut Dialog) -> bool {
         if key == state.previewed {
             // the corners that turn either way get a ghost of the shape a click gives (pg2 W2):
             // built once more after the beads are shown, so the preview never waits for it
+            let flare = state.panel.weld_type == WeldType::Fillet && built.from.0.weld_type == "butt";
             let turned: Vec<([f64; 3], &'static str)> = built.beads.as_ref().map_or(Vec::new(), |preview| {
                 preview.corners.iter().filter(|c| c.2).map(|&(at, now, _, rounds)| (at, state.panel.corner_next(now, rounds))).collect()
             });
@@ -874,6 +899,13 @@ fn follow_picks(app: &mut SolveApp, d: &mut Dialog) -> bool {
             }
             // the figure shows the groove the plates are cut to: set when the plates read as
             // another groove than before, so a groove named by hand after that is kept
+            // a fillet on two round bars side by side is made as a flare weld: the panel shows that
+            // type, and says so (B19-10, AlexanderMech 22 Dec)
+            if flare {
+                state.panel.pick_type(WeldType::Butt);
+                state.told_type = Some(WeldType::Butt);
+                app.set_status("Two round bars side by side: switched to a butt weld with a flare-V groove.", false);
+            }
             let read = built.groove;
             state.panel.groove_read = read.is_some();
             if read != state.read_groove {
@@ -882,9 +914,15 @@ fn follow_picks(app: &mut SolveApp, d: &mut Dialog) -> bool {
                 state.read_groove = read;
                 if !saved && let Some(groove) = read.and_then(|g| solidcraft_engine::doc::weld::ALL_GROOVES.iter().position(|x| *x == g)) {
                     state.panel.groove = groove;
-                    // an X or a K is cut from both faces to be welded from both (ISO 9692-1:2003
-                    // Table 2 No. 2.5, 2.9): both sides, as read, until set by hand
-                    state.panel.both_sides = matches!(built.groove, Some("x" | "k"));
+                    // an X, a K, a double U or J is cut from both faces to be welded from both (ISO
+                    // 9692-1:2003 Table 2 No. 2.5, 2.7, 2.9, 2.11): both sides, as read, until set by hand
+                    state.panel.both_sides = matches!(built.groove, Some("x" | "k" | "uu" | "jj"));
+                    // (a side chosen on the joint before: a single groove does not build from its
+                    // other side alone, W97)
+                    state.panel.side = 0;
+                    if let Some((side, both)) = asked {
+                        (state.panel.side, state.panel.both_sides) = (side, both);
+                    }
                 }
             }
         }
@@ -1849,10 +1887,8 @@ fn list_rows(app: &SolveApp, state: &mut WeldDialog, items: &[Sel]) {
     }
     let name = |sel: &Sel| curve_name(app, sel).or_else(|| chip(sel));
     let named = |taken: &[usize]| taken.iter().filter_map(|&i| items.get(i).and_then(name)).collect::<Vec<_>>().join(", ");
-    let rows: Vec<(String, bool)> = state
-        .mixed
-        .rows
-        .iter()
+    let mut rows: Vec<(String, bool)> = lines(state)
+        .into_iter()
         .enumerate()
         .map(|(k, (taken, panel))| {
             // (the row shown has its settings in the panel)

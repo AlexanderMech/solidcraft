@@ -6223,6 +6223,89 @@ fn a_fillet_on_a_thin_lap_s_top_edge_is_the_toe_s_fillet() {
     assert!(!got.notices.iter().any(false_word), "{:?}", got.notices);
 }
 
+/// B37-3, B5-11: a lap of two 3 mm sheets, 50 wide, the upper over x 0 to 60 and the lower over 40
+/// to 100. Its two toe faces build a z 2 bead each (2 x 2 / 2 x 50 = 100 mm3), its two tops the one
+/// at the upper sheet's end; they were refused as a flush joint, to be welded as a butt weld.
+#[test]
+fn a_lap_s_two_toe_faces_build_two_fillets_and_its_two_tops_one() {
+    let (lower, upper) = (block([40.0, 0.0, 0.0], [100.0, 50.0, 3.0]), block([0.0, 0.0, 3.0], [60.0, 50.0, 6.0]));
+    let parts = [("lower", &lower), ("upper", &upper)];
+    let on = |name: &str, body: &Body, n: [f64; 3], p: [f64; 3]| face(name, face_at(body, n, p), p);
+    let build = |line: Vec<WeldPick>| {
+        let s = saved("fillet", &[("z", 2.0)], vec![("line", line)], |s| {
+            s.face = "flat".into();
+            s.size_by_leg = true;
+        });
+        build_weld(&s, &parts).unwrap_or_else(|e| panic!("{e}"))
+    };
+    let x = [1.0, 0.0, 0.0];
+    let toes = build(vec![on("upper", &upper, x, [60.0, 25.0, 4.5]), on("lower", &lower, x, [40.0, 25.0, 1.5])]);
+    assert!((volume_of(&toes.bodies) - 200.0).abs() < 1e-3, "{}", volume_of(&toes.bodies));
+    let reach = |bodies: &[Body]| {
+        let bounds: Vec<_> = bodies.iter().map(|b| b.exact_bounds().unwrap()).collect();
+        (bounds.iter().map(|b| b.min.x).fold(f64::INFINITY, f64::min), bounds.iter().map(|b| b.max.x).fold(f64::NEG_INFINITY, f64::max))
+    };
+    let (lo, hi) = reach(&toes.bodies);
+    assert!((lo - 38.0).abs() < 1e-6 && (hi - 62.0).abs() < 1e-6, "one at each toe: x {lo} to {hi}");
+
+    let tops = build(vec![on("upper", &upper, UP, [45.0, 25.0, 6.0]), on("lower", &lower, UP, [75.0, 25.0, 3.0])]);
+    assert!((volume_of(&tops.bodies) - 100.0).abs() < 1e-3, "{}", volume_of(&tops.bodies));
+    let (lo, hi) = reach(&tops.bodies);
+    assert!((lo - 60.0).abs() < 1e-6 && (hi - 62.0).abs() < 1e-6, "at the upper sheet's end: x {lo} to {hi}");
+    assert!(!tops.notices.iter().any(|n| matches!(n, WeldNotice::PicksSkipped { .. })), "{:?}", tops.notices);
+}
+
+/// B37-16: the two outer faces of a square corner make no inside corner. They are not level with
+/// each other, and a butt weld is not what goes there: the words say what to click.
+#[test]
+fn a_fillet_on_a_corner_s_outer_faces_says_what_to_click() {
+    let (foot, web) = (block([0.0, 0.0, 0.0], [60.0, 50.0, 8.0]), block([0.0, 0.0, 8.0], [8.0, 50.0, 40.0]));
+    let (under, out) = ([5.0, 25.0, 0.0], [0.0, 25.0, 12.0]);
+    let line = vec![face("foot", face_at(&foot, UP, under), under), face("web", face_at(&web, [1.0, 0.0, 0.0], out), out)];
+    let s = saved("fillet", &[("z", 4.0)], vec![("line", line)], |s| s.face = "flat".into());
+    let why = build_weld(&s, &[("foot", &foot), ("web", &web)]).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(!why.is_empty() && !why.contains("level with each other"), "{why}");
+}
+
+/// B19-10 (AlexanderMech, 22 Dec): a fillet picked on two round bars side by side is made as the
+/// flare-V between them: two bars r 5 touching, 10 x 5 between their axes and their tops less two
+/// quarter discs, along 60. Both sides fills both channels. Bars 10 mm apart
+/// stay a fillet.
+#[test]
+fn a_fillet_on_two_round_bars_side_by_side_is_a_flare_v() {
+    let rod = |x: f64, r: f64| solidcraft_kernel::cylinder([x, -30.0, 0.0].into(), [0.0, 1.0, 0.0].into(), r, 60.0).unwrap();
+    let top = |name: &str, r: &Body, x: f64| {
+        let h = r.face_hits_by_ray([x, 0.0, 40.0], [0.0, 0.0, -1.0]).unwrap()[0];
+        face(name, h.face, h.point)
+    };
+    let fillet = |a: &Body, b: &Body, at: [f64; 2], both: bool| {
+        let line = vec![top("a", a, at[0]), top("b", b, at[1])];
+        saved("fillet", &[("a", 3.0)], vec![("line", line)], |s| {
+            // (level with the bars' tops: a weld opens with a convex face, 1 high, over the 10 between: 403.2 mm3 more)
+            s.face = "flat".into();
+            s.both_sides = both;
+            s.ends = "tapered".into();
+        })
+    };
+    let (a, b) = (rod(-5.0, 5.0), rod(5.0, 5.0));
+    let parts = [("a", &a), ("b", &b)];
+    let one = (50.0 - 2.0 * 25.0 * std::f64::consts::FRAC_PI_4) * 60.0;
+    for (both, want) in [(false, one), (true, 2.0 * one)] {
+        let s = super::rods_as_flare(&fillet(&a, &b, [-4.0, 4.0], both), &parts).expect("a flare-V");
+        assert_eq!((s.weld_type.as_str(), s.groove.as_str()), ("butt", "flare_v"));
+        s.validate().unwrap();
+        assert!(s.symbol().is_ok(), "its symbol is drawn");
+        let got = volume_of(&built(&s, &parts));
+        assert!((got - want).abs() <= 1e-6 * want, "both {both}: {got} against {want}");
+    }
+    let s = fillet(&a, &b, [-4.0, 4.0], false);
+    let picks: Vec<_> = s.picks["line"].iter().map(|p| (p.body.as_deref().unwrap(), p.index.unwrap(), false, p.face.unwrap())).collect();
+    assert_eq!(super::weld_type_for(&parts, &picks), Some("butt"));
+
+    let (far, near) = (rod(15.0, 5.0), rod(-5.0, 5.0));
+    assert!(super::rods_as_flare(&fillet(&near, &far, [-4.0, 14.0], false), &[("a", &near), ("b", &far)]).is_none(), "10 mm apart");
+}
+
 /// B33-3, B28-4: a weld that would leave no metal is refused, never "built" with nothing in it: the
 /// corner of a T filled by a third part, and a sheet's foot edge deep inside a block that holds the
 /// whole sheet.
@@ -20306,6 +20389,37 @@ fn a_bevel_groove_with_an_added_fillet_builds_the_fillet_on_it_addedfillet() {
     let want = (10.0 * 11.917_535_9 / 2.0 + leg * leg / 2.0) * 120.0;
     let v = bead.volume_at(1e-9).unwrap();
     assert!((v - want).abs() <= 1e-6 * want, "{v} against {want}");
+}
+
+/// B21-U6: a T's bevel groove with Blended toes, refused as "a butt joint" only. The face is the quarter of an ellipse (H128)
+/// from 2 up the stem's side over the 11.92 of the bevel to 1 + 2 + 11.92/4 = 5.979 out on the base: 13.918 x 5.979 (1 - pi/4)
+/// = 17.8588 mm² over the groove. Over a base that ends 1 mm past the stem: 1 there (2.9867 mm²), told. With a fillet a 5 over
+/// the groove its two toes, each at 45 degrees to its face, take 0.632 mm² more each.
+#[test]
+fn a_t_s_groove_takes_blended_toes_w464() {
+    let (base, stem) = bevelled_t();
+    let bevel = stem.face_hits_by_ray([60.0, 20.0, 6.0], [0.0, -1.0, 0.0]).unwrap()[0];
+    let narrow = block([0.0, -40.0, -12.0], [120.0, 13.0, 0.0]);
+    let groove = 10.0 * 11.917_535_9 / 2.0;
+    for (what, base, fillet, area, reach, told) in [
+        ("over both parts", &base, false, groove + 17.8588, [17.979_384, 13.917_535_9], None),
+        ("to the base's edge", &narrow, false, groove + 2.9867, [13.0, 13.917_535_9], Some("2.00 mm and 1.00 mm")),
+        ("on a fillet", &base, true, groove + 32.9833, [12.0 + 50.0_f64.sqrt() + 2.0, 11.917_535_9], None),
+    ] {
+        let top = [60.0, 12.5, 0.0];
+        let line = vec![face("stem", bevel.face, bevel.point), face("base", face_at(base, UP, top), top)];
+        let s = saved("butt", &[("a", 5.0), ("h", 1.0)], vec![("groove", line)], |s| {
+            (s.groove, s.face, s.blend_toes, s.add_fillet) = ("bevel".into(), "convex".into(), true, fillet);
+            // (one bead, not laid in passes: no process is 135)
+            s.process = Some("141".into());
+        });
+        let got = build_weld(&s, &[("stem", &stem), ("base", base)]).unwrap_or_else(|e| panic!("{what}: {e}"));
+        about(what, &got, area * 120.0, 1e-5);
+        let bb = got.bodies[0].exact_bounds().unwrap();
+        assert!((bb.max.y - reach[0]).abs() < 1e-4 && (bb.max.z - reach[1]).abs() < 1e-4, "{what}: {bb:?}");
+        let texts: Vec<String> = got.notices.iter().filter_map(WeldNotice::text).filter(|t| t.contains("Blended toes")).collect();
+        assert!(texts.len() == usize::from(told.is_some()) && texts.iter().all(|t| told.is_some_and(|told| t.contains(told))), "{what}: {texts:?}");
+    }
 }
 
 /// Guide BT11: a fillet a 5 on the stem's plain side, both sides, the other side its own bevel

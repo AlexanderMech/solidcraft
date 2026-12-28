@@ -6,7 +6,10 @@ use std::f64::consts::{PI, TAU};
 use cad_geom::track::Track;
 use solidcraft_kernel::{Body, EdgeCurveKind};
 
-use super::{BuiltWeld, Result, TOUCH, WeldBuildRefusal, WeldNote, WeldNotice, arr, cross, dot, run_length, vadd, vscale, vsub};
+use super::{
+    BuiltWeld, Picked, Result, TOUCH, WeldBuildRefusal, WeldNote, WeldNotice, arr, cross, dot, met_under, run_length, spot_stack, two_largest, vadd,
+    vscale, vsub,
+};
 use crate::weld_seam::{Laid, SeamPiece, lay};
 
 /// How many pieces an edge is read in beside the path. Only where a run ends is read off them, the
@@ -32,6 +35,14 @@ pub(super) struct Left {
     length: f64,
     /// The sheets with an opening there.
     by: Vec<usize>,
+}
+
+/// What the user is told of the openings the lengths of a seam stop at.
+#[derive(Default)]
+pub(super) struct Stops {
+    by: Vec<usize>,
+    beads: usize,
+    length: f64,
 }
 
 /// One piece of a path as a line beside which edges are read.
@@ -296,3 +307,81 @@ pub(super) fn left(
     Some(left)
 }
 
+/// The sheets under a seam clicked on the top sheet alone whose start lies over a hole, `top` first: the
+/// ones lapped under it farther along, or else along the path as picked, `whole`. `None` where openings are
+/// not why none lies under the start.
+pub(super) fn stack_past(
+    parts: &[(&str, &Body)],
+    top: &Picked,
+    (start, path): (&[f64; 3], &[SeamPiece]),
+    whole: (&[f64; 3], &[SeamPiece]),
+    w: f64,
+) -> Option<Vec<usize>> {
+    let out = way_out(parts.get(top.part)?.1, top.index)?;
+    let lapped = |at: [f64; 3]| {
+        let (hit, under) = met_under(top.part, top.index, at, parts).ok()?.into_iter().next()?;
+        if !two_largest(parts.get(under)?.1).contains(&hit.face) {
+            return None;
+        }
+        spot_stack(top.part, top.index, &[], at, parts).ok().filter(|order| order.len() > 1)
+    };
+    let order = places(&courses((start, path), out)?).into_iter().chain(places(&courses(whole, out)?)).find_map(lapped)?;
+    let sheets = order.iter().map(|&i| parts.get(i).map(|p| p.1)).collect::<Option<Vec<_>>>()?;
+    left(&sheets, (0, top.index), (start, path), Some(whole), w).map(|_| order)
+}
+
+/// Adds the seam `one` to the others of its weld. What is told of the sheets is the same for every
+/// length: told once.
+pub(super) fn join(all: &mut BuiltWeld, one: BuiltWeld) {
+    all.bodies.extend(one.bodies);
+    for notice in one.notices {
+        // (a gap read on a curved face differs in its last digits from length to length)
+        let read_again = matches!(notice, WeldNotice::FitUp { .. }) && all.notices.iter().any(|told| told.to_string() == notice.to_string());
+        if !read_again && !all.notices.contains(&notice) {
+            all.notices.push(notice);
+        }
+    }
+}
+
+impl Stops {
+    /// Counts a length no opening is in the way of.
+    pub(super) fn whole(&mut self, (start, path): (&[f64; 3], &[SeamPiece]), body: &Body, face: usize) {
+        self.beads += 1;
+        self.length += way_out(body, face).and_then(|out| courses((start, path), out)).map_or(0.0, |all| all.iter().map(|c| c.length).sum::<f64>());
+    }
+
+    /// Counts what openings leave of a length.
+    pub(super) fn cut(&mut self, left: &Left) {
+        self.beads += left.runs.len();
+        self.length += left.length;
+        self.by.extend(&left.by);
+    }
+
+    /// What the user, the weld list and the symbol are told, the seam's sheets being `order` of `parts`: nothing where no
+    /// opening is in its way.
+    ///
+    /// # Errors
+    /// [`WeldBuildRefusal::Picks`] where openings take all of it.
+    pub(super) fn told(mut self, order: &[usize], parts: &[(&str, &Body)]) -> Result<Vec<WeldNotice>> {
+        if self.by.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.beads == 0 {
+            return Err(WeldBuildRefusal::Picks(ALL_OPEN));
+        }
+        self.by.sort_unstable();
+        self.by.dedup();
+        let names: Vec<&str> = self.by.iter().filter_map(|&k| Some(parts.get(*order.get(k)?)?.0)).collect();
+        let beads = match self.beads {
+            1 => "1 bead".to_owned(),
+            n => format!("{n} beads"),
+        };
+        let text = format!(
+            "a hole or a notch in {} interrupts the seam: the weld stops at it and starts again after it, {beads}, {:.2} mm in all",
+            names.join(" and "),
+            self.length
+        );
+        let laid = WeldNotice::BeadsLaid { beads: self.beads, length: self.length };
+        Ok(vec![WeldNotice::Groove(WeldNote { text, warning: false }), laid])
+    }
+}

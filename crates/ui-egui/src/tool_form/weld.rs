@@ -180,7 +180,7 @@ fn texture(ui: &mut Ui, texture: Option<usize>, t: &Tokens) {
     }
 }
 
-pub(super) fn spot_looks(ui: &mut Ui, labels: &[&str], selected: &mut usize) {
+pub(super) fn spot_looks(ui: &mut Ui, labels: &[&str], selected: &mut usize, off: &[usize]) {
     let t = &Tokens::get();
     for (row, items) in labels.chunks(3).enumerate() {
         let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), t.control_height * 3.0 + t.space_10), Sense::hover());
@@ -189,17 +189,21 @@ pub(super) fn spot_looks(ui: &mut Ui, labels: &[&str], selected: &mut usize) {
             let index = row * 3 + column;
             let rect = Rect::from_min_size(band.min + vec2(column as f32 * (width + t.space_6), 0.0), vec2(width, band.height()));
             let mut slot = super::groups::region(ui, rect, index);
+            if off.contains(&index) {
+                slot.disable();
+            }
             let response =
                 kit::button_at(&mut slot, "specimen", rect, "", if *selected == index { kit::Button::SmallSelected } else { kit::Button::Normal });
             solidcraft_ui_registry::publish_rect(&format!("weld:look:{index}"), response.rect);
-            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), *selected == index, *text));
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, slot.is_enabled(), *selected == index, *text));
             let thumb = Rect::from_center_size(
                 pos2(rect.center().x, rect.top() + t.space_4 + (t.control_height * 2.0 - t.space_2) / 2.0),
                 vec2(t.control_height * 3.0, t.control_height * 2.0 - t.space_2),
             );
-            spot_thumbnail(ui, thumb, index, t);
-            let galley = ui.painter().layout((*text).into(), FontId::proportional(t.font_caption), t.form_ink, rect.width() - t.space_8);
-            ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, rect.bottom() - t.space_6 - galley.size().y), galley, t.form_ink);
+            // (painted by the slot, which fades what is off)
+            spot_thumbnail(&slot, thumb, index, t);
+            let galley = slot.painter().layout((*text).into(), FontId::proportional(t.font_caption), t.form_ink, rect.width() - t.space_8);
+            slot.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, rect.bottom() - t.space_6 - galley.size().y), galley, t.form_ink);
             if response.clicked() {
                 *selected = index;
             }

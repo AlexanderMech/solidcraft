@@ -320,7 +320,10 @@ fn fillet_mode(sink: &mut FieldsSink<'_>, state: &mut WeldPanelState) {
 fn penetration(sink: &mut FieldsSink<'_>, state: &mut WeldPanelState) {
     let mut selected = usize::from(state.partial_penetration);
     let options = [tr!("ui.weld.penetration.full"), tr!("ui.weld.penetration.partial")];
-    render(sink, [Field::segments("penetration", if state.weld_type == WeldType::Plug { "Depth" } else { "Penetration" }, &mut selected, &options, &[])]);
+    render(
+        sink,
+        [Field::segments("penetration", if state.weld_type == WeldType::Plug { "Depth" } else { "Penetration" }, &mut selected, &options, &[])],
+    );
     state.partial_penetration = selected == 1;
 }
 
@@ -571,10 +574,7 @@ pub(super) fn show(host: &mut impl ToolBody, state: &mut WeldPanelState, event: 
             let (rows, focus) = size_rows(state, &letters, &empty);
             render(
                 sink,
-                [Field::accessory(
-                    "size_figure",
-                    crate::tool_form::Accessory::WeldSize(SizeSection { sketch, rows, focus, reveal: false }),
-                )],
+                [Field::accessory("size_figure", crate::tool_form::Accessory::WeldSize(SizeSection { sketch, rows, focus, reveal: false }))],
             );
         }
         if let Some(before) = before {
@@ -655,6 +655,9 @@ pub(super) fn show(host: &mut impl ToolBody, state: &mut WeldPanelState, event: 
             WeldType::Spot if state.projects() => super::projection::rows(sink, state),
             WeldType::Stud if state.stud_picked => {
                 render(sink, [Field::hint("size_stud", "The stud's size comes from the stud part picked.")]);
+            }
+            WeldType::Stud if !state.editing => {
+                render(sink, [Field::hint("size_stud", tr!("ui.weld.size.stud_tool"))]);
             }
             WeldType::Stud => {
                 render(

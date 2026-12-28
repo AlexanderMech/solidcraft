@@ -129,7 +129,7 @@ pub(super) fn fillet(
 }
 
 /// `more` beside `built`: each thing told once, and the weld as long as both.
-fn add(built: &mut BuiltWeld, more: BuiltWeld) {
+pub(super) fn add(built: &mut BuiltWeld, more: BuiltWeld) {
     built.bodies.extend(more.bodies);
     for notice in more.notices {
         let had = built.notices.iter().position(|own| matches!((own, &notice), (WeldNotice::PathLength { .. }, WeldNotice::PathLength { .. })));
@@ -141,6 +141,14 @@ fn add(built: &mut BuiltWeld, more: BuiltWeld) {
             built.notices.push(notice);
         }
     }
+}
+
+/// Why a butt or edge weld picked on a surface body is refused: it is as deep as the parts are thick.
+pub(super) fn no_thickness(s: &WeldSettings, parts: &[(&str, &Body)]) -> Option<WeldBuildRefusal> {
+    let surface = |p: &WeldPick| parts.iter().any(|(name, body)| p.body.as_deref() == Some(*name) && body.is_surface());
+    (matches!(s.weld_type.as_str(), "butt" | "edge") && s.path.is_none() && s.picks.values().flatten().any(surface)).then_some(
+        WeldBuildRefusal::Picks("a surface has no thickness, and this weld is as deep as the parts are thick: thicken the surface into a solid, or weld a fillet"),
+    )
 }
 
 /// `ask` about the fillet `s` with its surfaces read as solids, the bead on the arrow side; `None` where it has none.

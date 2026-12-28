@@ -452,6 +452,12 @@ pub(super) fn on_curves(s: &WeldSettings, parts: &[(&str, &Body)]) -> bool {
         // (or in several arcs: its tacks go all round it)
         foot.is_some_and(|foot| !s.all_around || foot.full())
             || joint_faces(pick, parts).is_some_and(|(pair, on)| super::tack_paths::arcs(pair, on, parts, 0.0).is_some())
+            // (or along a curved edge the clicked faces share: the tacks of half a cone clicked on its round side lay
+            // along its flat one, W567)
+            || (!s.all_around
+                && joint_faces(pick, parts)
+                    .and_then(|(pair, on)| super::tack_paths::shared_edge(pair, on, parts))
+                    .is_some_and(|(part, edge)| !matches!(parts[part].1.edge_curve_kind(edge), EdgeCurveKind::Line)))
     };
     !feet.is_empty() && feet.iter().all(on_foot)
 }

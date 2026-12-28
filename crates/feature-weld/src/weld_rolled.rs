@@ -138,7 +138,13 @@ pub(crate) fn band_on_cone(wall: &Taper, p: [f64; 3], away: [f64; 3], h: f64, sp
 /// What fills the outer side of the corner at `p` between two runs of [`band_on_cone`], `r` out to each side, that meet there on `wall`: the
 /// layer `h` thick over it within a slice of a round column, from the end of the one before to the start of the one after. `None` where
 /// they run on the same way.
-pub(crate) fn corner_on_cone(wall: &Taper, p: [f64; 3], away: [f64; 3], [h, r]: [f64; 2], [before, after]: [Course; 2]) -> Result<Option<Body>, KernelError> {
+pub(crate) fn corner_on_cone(
+    wall: &Taper,
+    p: [f64; 3],
+    away: [f64; 3],
+    [h, r]: [f64; 2],
+    [before, after]: [Course; 2],
+) -> Result<Option<Body>, KernelError> {
     let none = || KernelError::Failed("a corner on a cone's own axis".to_owned());
     let refused = |e: ProfileRefused| KernelError::Failed(e.to_string());
     let on: Vec3 = p.into();

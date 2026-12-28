@@ -52,23 +52,23 @@ pub enum RevolvedRefusal {
     /// Face `face` of a part (a groove face or its outer face) is not turned about the axis the
     /// first of the faces' axes gives, within the zone tolerance, and no other face's axis holds
     /// them all ([`common_axis`]): tubes off one axis, or a face of another shape.
-    #[error("face {face} of the {part:?} part is not turned about the joint's axis")]
+    #[error("{part}: one of its faces at the groove is not round about the joint's axis")]
     NotAboutTheAxis { part: JointPart, face: usize },
     /// The faces give no axis: every one is a plane or a sphere.
     #[error("the faces give no axis for the joint")]
     AxisUndetermined,
     /// Face `face` of a part is no plane or analytic surface turned about an axis (a spline that
     /// may only follow one): it is not taken unproved.
-    #[error("face {face} of the {part:?} part cannot be proved turned about an axis")]
+    #[error("{part}: one of its faces at the groove could not be shown to be round about an axis")]
     FaceNotProved { part: JointPart, face: usize },
     /// Face `face` of a part does not run all the way round the axis: an edge of it is not closed.
     /// A groove part way round is not built yet.
-    #[error("face {face} of the {part:?} part does not run all the way round the joint: not built yet")]
+    #[error("{part}: one of its faces at the groove does not run all the way round the joint: not built yet")]
     NotAllRound { part: JointPart, face: usize },
     /// Groove face `face` of a part gives no one line or arc on the toe's side of the axis that
     /// starts where the wall before it ends ([`revolved_face_section`]): an edge held as the
     /// intersection of two surfaces, or faces that do not meet in the section.
-    #[error("face {face} of the {part:?} part gives no section through the joint's axis")]
+    #[error("{part}: one of its faces at the groove gives no section through the joint's axis")]
     NoSection { part: JointPart, face: usize },
     /// A square end standing on a plate or a flange with no gap: nothing to fill.
     #[error(

@@ -106,6 +106,20 @@ impl Deviation {
             Self::Concavity => "concavity",
         }
     }
+
+    /// The deviations a weld of type `weld_type`, a butt weld in `groove`, is judged by with the user's own value
+    /// where one is given: the ones the Weld panel asks. A builder that begins to read another adds it here (W645).
+    pub fn judged(weld_type: &str, groove: &str) -> &'static [Self] {
+        match (weld_type, groove) {
+            ("fillet", _) => &[Self::Gap, Self::Overlap, Self::Convexity, Self::Concavity],
+            ("butt", "flare_v") => &[Self::Gap],
+            ("butt", "flare_bevel") => &[],
+            ("butt", _) => &[Self::Tilt, Self::Misalignment],
+            ("edge", _) => &[Self::Gap, Self::Overlap, Self::Tilt, Self::Drift, Self::Misalignment],
+            ("stud", _) => &[Self::Gap, Self::Overlap, Self::Tilt, Self::Toe],
+            _ => &[],
+        }
+    }
 }
 
 /// The sizes a value is read from, in mm.
@@ -267,8 +281,6 @@ fn convexity_aws(w: f64) -> f64 {
         3.0 * inch / 16.0
     }
 }
-/// Rounding (mm) of a size read off the model, whose inches are no whole numbers of mm.
-pub(crate) const READ: f64 = 1e-6;
 
 /// ISO 5817 row 3.1 (linear misalignment) at `level`: plates (5071) or tubes (5072); ISO 10042
 /// row 3.1 (507) for `aluminium`, plates and longitudinal welds or circumferential welds, not split

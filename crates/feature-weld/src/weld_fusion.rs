@@ -27,7 +27,6 @@
 //! corner come out round. Display only:
 //! the parts are never changed, and nothing here is volume or mass.
 
-use crate::weld_seam::{SeamFound, seam_site_as_found};
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 
 use cad_geom::round_dome;
@@ -40,7 +39,9 @@ use solidcraft_kernel::{Body, BoolOp, KernelError, PointClass, affine, boolean, 
 use crate::weld_repeat;
 use crate::weld_rolled::{Round, cross};
 use crate::weld_build::TOUCH;
-use crate::weld_seam::{Laid, SeamNotice, SeamPiece, SeamRefusal, SeamSite, add, corners, lay, scale, seam_site_curved, site, sub};
+use crate::weld_seam::{
+    Laid, SeamFound, SeamNotice, SeamPiece, SeamRefusal, SeamSite, add, corners, lay, scale, seam_site_as_found, seam_site_curved, site, sub,
+};
 use crate::weld_spot::{SpotPiece, SpotRefusal, SpotSheet, SpotSide, SpotSite, SpotZone, check_sheets, positive};
 
 /// Why a fusion weld is refused.
@@ -975,6 +976,7 @@ pub fn fusion_seam_site_as_found(
         Err(e) => Err(e),
     }
 }
+
 /// Which body of the weld.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {

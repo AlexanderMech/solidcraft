@@ -1321,7 +1321,12 @@ fn edge_weld_laid(
     let silent = |d: Deviation| band(d).map_or(tol, |b| b.silent.max(tol));
 
     let mut notices = notices_early;
-    if gap > silent(Deviation::Gap) {
+    // (a value of the user's own silences no gap or step the cap does not fill, nor a joint that moves over half the cap's
+    // width, out from under it: those are refused all the same, W645)
+    let own_to = |d: Deviation, most: f64| if band(d).is_some_and(|b| b.user) { silent(d).min(most.max(tol)) } else { silent(d) };
+    let filled = |d: Deviation| own_to(d, fills - tol);
+    let drifts = own_to(Deviation::Drift, width.unwrap_or(first[1] - first[0]) / 2.0);
+    if gap > filled(Deviation::Gap) {
         if gap >= fills {
             return Err(EdgeRefusal::GapTooWide { gap, fits: fills });
         }
@@ -1334,7 +1339,7 @@ fn edge_weld_laid(
         notices.push(EdgeNotice::Tilt { degrees: tilt });
     }
     let step = top - low;
-    let within = step <= silent(Deviation::Misalignment);
+    let within = step <= filled(Deviation::Misalignment);
     if !within {
         if step >= fills {
             return Err(EdgeRefusal::EndsApart { step });
@@ -1352,7 +1357,7 @@ fn edge_weld_laid(
         for (piece, ends) in caps.chunks(2).enumerate() {
             if let [a, b] = ends {
                 let by = (b[0] - a[0]).abs().max((b[1] - a[1]).abs());
-                if by > silent(Deviation::Drift) {
+                if by > drifts {
                     return Err(EdgeRefusal::JointMoves { width: w, by, piece });
                 }
             }
@@ -1363,7 +1368,7 @@ fn edge_weld_laid(
     for pair in caps.windows(2) {
         drift = drift.max((pair[1][0] - pair[0][0]).abs()).max((pair[1][1] - pair[0][1]).abs());
     }
-    if drift > silent(Deviation::Drift) {
+    if drift > drifts {
         notices.push(EdgeNotice::Drift { by: drift });
     }
 

@@ -40,7 +40,8 @@ const CUT: WeldBuildRefusal = WeldBuildRefusal::Picks(
 );
 const ONE_FACE: WeldBuildRefusal = WeldBuildRefusal::Picks("a seam through several clicks on a cone needs them all on the same cone face");
 const ONE_PLACE: WeldBuildRefusal = WeldBuildRefusal::Picks("the seam's clicks lie at one place on the cone: click its end further on");
-const PAST_ROUND: WeldBuildRefusal = WeldBuildRefusal::Picks("the clicks go round the cone more than once: one click runs the seam all the way round");
+const PAST_ROUND: WeldBuildRefusal =
+    WeldBuildRefusal::Picks("the clicks go round the cone more than once: one click runs the seam all the way round");
 const NARROW: WeldBuildRefusal =
     WeldBuildRefusal::Picks("this piece of a cone is too narrow there for the seam: make the seam narrower, or click where the cone is wider");
 const UNEQUAL: WeldBuildRefusal = WeldBuildRefusal::Picks(
@@ -408,7 +409,6 @@ impl ConeSeam {
         built.notices.extend(laid.notices);
         Ok(built)
     }
-
 
     /// Its marks, a band a zone on the outermost and on the innermost face, its nugget, as asked, and how the sheets fit.
     fn marks(&self, s: &WeldSettings, parts: &[(&str, &Body)]) -> Result<BuiltWeld> {

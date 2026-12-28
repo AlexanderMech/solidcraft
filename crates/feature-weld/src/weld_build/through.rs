@@ -561,7 +561,7 @@ fn found_again(pick: &mut WeldPick, parts: &[(&str, &Body)], changed: [usize; 2]
     index.is_some()
 }
 
-fn face_pick(body: &str, index: usize, at: P3) -> WeldPick {
+pub(super) fn face_pick(body: &str, index: usize, at: P3) -> WeldPick {
     WeldPick { point: None, edge: None, face: Some(at), body: Some(body.to_owned()), index: Some(index), name: None, from_edges: None, source: None }
 }
 

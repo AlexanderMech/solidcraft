@@ -555,6 +555,56 @@ fn a_weld_all_around_that_is_not_continuous_has_no_circle() {
     assert_eq!(told(None, Some([0.0, 20.0])), (false, None));
 }
 
+/// w530: staggered lengths are on the symbol of the weld on both sides, asked and as built: 3 of 10 at
+/// 40, the other side's from 20 on. On a joint of 100 the other side has no room for its third, from 100 on: 2
+/// there and 3 here, both still staggered, and so the weld list; on one of 105 its third is cut to 5, which the
+/// tail says. On one side alone nothing is staggered.
+#[test]
+fn a_staggered_weld_s_symbol_gives_its_lengths_w530() {
+    use crate::symbol_drawing::Intermittent;
+    use crate::weld::WeldSpans;
+    use crate::weld_build::WeldNotice;
+    use crate::weld_fillet::PlacedSection;
+    let mut s = WeldSettings {
+        weld_type: "fillet".into(),
+        size: [("a".to_owned(), 3.0)].into(),
+        spans: Some(WeldSpans { count: 3, length_mm: 10.0, pitch_mm: 40.0 }),
+        both_sides: true,
+        staggered: true,
+        ..Default::default()
+    };
+    let row = |other_side: bool, joint: f64| WeldNotice::Sections {
+        run: [[0.0; 3], [joint, 0.0, 0.0]],
+        sections: (0..3_u32)
+            .map(|k| (k + 1, f64::from(k) * 40.0 + if other_side { 20.0 } else { 0.0 }))
+            .filter(|(_, from)| *from < joint)
+            .map(|(number, from)| {
+                let along = [from, (from + 10.0).min(joint)];
+                PlacedSection { number, ends: along.map(|x| [x, 0.0, 0.0]), skip: false, other_side, along }
+            })
+            .collect(),
+    };
+    let laid = Some(Intermittent { count: Some(3), pitch_mm: 40.0, staggered: true });
+    for notices in [vec![], vec![row(false, 120.0), row(true, 120.0)]] {
+        let symbol = s.symbol_as_built(None, &notices, 1.0).unwrap();
+        for side in [symbol.arrow_side.unwrap(), symbol.other_side.unwrap()] {
+            assert_eq!((side.length_mm, side.intermittent), (Some(10.0), laid));
+        }
+    }
+    for (joint, count, tail) in [(100.0, 2, None), (105.0, 3, Some("other side's last length 5"))] {
+        let notices = [row(false, joint), row(true, joint)];
+        let symbol = s.symbol_as_built(None, &notices, 1.0).unwrap();
+        let there = Some(Intermittent { count: Some(count), pitch_mm: 40.0, staggered: true });
+        let sides = [symbol.arrow_side.unwrap(), symbol.other_side.unwrap()].map(|side| (side.length_mm, side.intermittent));
+        assert_eq!(sides, [(Some(10.0), laid), (Some(10.0), there)], "{joint}");
+        assert_eq!(symbol.tail.as_deref(), tail, "{joint}");
+        let listed = s.as_built(&notices, 1.0);
+        assert_eq!([false, true].map(|other| listed.spans_of(other).map(|row| row.count)), [Some(3), Some(u32::from(count))]);
+    }
+    s.both_sides = false;
+    assert!(s.symbol().unwrap().arrow_side.unwrap().intermittent.is_some_and(|row| !row.staggered));
+}
+
 /// B29-3 to B29-7: the symbol gives what the builder told it built, not what was asked: a3 drawn at
 /// 47 % is 1.41, a1.4; a foot not welded all round has no circle; From/To 100 from 150 on a path of
 /// 200 leaves 50; five of six lengths fit; 30 + 30 + 10 is no n x l (e), but 70 in 3 lengths. A
@@ -1617,7 +1667,8 @@ fn hostile_notices_make_no_symbol_panic_w575() {
 
 /// W479: on both sides of a web leaning at 60 degrees, legs 1 / cos 30 of the throat in front and twice it
 /// behind: an AWS sign for a5 gives 5.8 and 10, not 7.1 twice, and a leg typed stays as typed. An ISO sign
-/// for z6 with penetration to 8 has the nominal throats 6 cos 30 = 5.196 and 3; one for a5 needs no corner.
+/// for z6 with penetration to 8 has the nominal throats 6 cos 30 = 5.196, written 5.2, and 3; one for a5 needs no
+/// corner. With no corner read it is a square one's: 6 / sqrt 2 = 4.243, written 4.2.
 #[test]
 fn a_symbol_gives_each_side_s_leg_and_throat_at_its_own_corner_w479() {
     use crate::symbol_drawing::{Convention, Size};
@@ -1639,15 +1690,18 @@ fn a_symbol_gives_each_side_s_leg_and_throat_at_its_own_corner_w479() {
     assert_eq!(sizes(&of(aws, true, &[("z", 6.0)]), Convention::AwsA2_4_2020), [Size::Leg(6.0); 2]);
     assert_eq!(sizes(&of(aws, true, &[("z", 6.0), ("s", 8.0)]), Convention::AwsA2_4_2020), [Size::Leg(6.0); 2]);
     let deep = sizes(&of("iso2553_2019_b", true, &[("z", 6.0), ("s", 8.0)]), Convention::Iso2553_2019B);
-    for (size, want) in deep.into_iter().zip([6.0 * 0.75_f64.sqrt(), 3.0]) {
+    for (size, want) in deep.into_iter().zip([5.2, 3.0]) {
         assert!(matches!(size, Size::DeepPenetrationThroat { total_mm: 8.0, nominal_mm } if (nominal_mm - want).abs() < 1e-9), "{size:?}");
     }
+    let deep = of("iso2553_2019_b", true, &[("z", 6.0), ("s", 8.0)]);
+    let unread = deep.symbol_in_corners(deep.symbol().unwrap(), || [None; 2], 1.0).arrow_side.unwrap().size;
+    assert_eq!(unread, Some(Size::DeepPenetrationThroat { total_mm: 8.0, nominal_mm: 4.2 }));
     let iso = of("iso2553_2019_b", false, &[("a", 5.0)]);
     assert_eq!(iso.symbol_in_corners(iso.symbol().unwrap(), || panic!("no corner needed"), 1.0), iso.symbol().unwrap());
 }
 
 /// W494: z6 with penetration to 8 on a web leaning at 60 degrees. The symbol its settings give has the nominal
-/// throat 6 cos 30 = 5.196 there; one saved with a nominal throat of 5, set by hand, keeps its 5.
+/// throat 6 cos 30 = 5.196, written 5.2, there; one saved with a nominal throat of 5, set by hand, keeps its 5.
 #[test]
 fn a_symbol_set_by_hand_is_not_converted_to_its_corner_w494() {
     use crate::symbol_drawing::Size;
@@ -1662,7 +1716,7 @@ fn a_symbol_set_by_hand_is_not_converted_to_its_corner_w494() {
     let own = s.symbol().unwrap();
     let shown = s.symbol_in_view(Some(&own), &[], corners, 1.0).unwrap().arrow_side.unwrap().size;
     assert!(
-        matches!(shown, Some(Size::DeepPenetrationThroat { total_mm: 8.0, nominal_mm }) if (nominal_mm - 6.0 * 0.75_f64.sqrt()).abs() < 1e-9),
+        matches!(shown, Some(Size::DeepPenetrationThroat { total_mm: 8.0, nominal_mm }) if (nominal_mm - 5.2).abs() < 1e-9),
         "{shown:?}"
     );
     let mut by_hand = own;
@@ -1730,6 +1784,27 @@ fn a_throat_set_on_an_aws_symbol_is_the_leg_of_its_own_corner_w513() {
     assert_eq!(shown("iso2553_2019_b", Size::Throat(5.0)).1, Some(Size::Throat(5.0)));
 }
 
+/// Staggered set, and taken off, on the symbol alone: told, kept from a whole symbol and in the file;
+/// refused where the sides have no lengths to stagger.
+#[test]
+fn staggered_is_set_on_the_symbol_alone() {
+    use crate::weld_symbol_by_hand::SymbolByHand;
+    let weld = |rest: &str| serde_json::from_str::<WeldSettings>(&format!(r#"{{"weld_type":"fillet","size":{{"a":3}},"both_sides":true{rest}}}"#)).unwrap();
+    let rows = weld(r#","spans":{"count":3,"length_mm":30,"pitch_mm":60},"symbol_by_hand":{"staggered":true}"#);
+    let own = rows.own_symbol(1.0).unwrap();
+    assert_eq!((own.is_staggered(), rows.by_hand_refused()), (false, None));
+    let now = rows.symbol_set_by_hand(own.clone());
+    assert!(now.is_staggered());
+    assert_eq!(rows.symbol_told(&own, 1.0).as_deref(), Some("staggered yes (the weld: no)"));
+    let set = SymbolByHand::between(&own, &now);
+    assert_eq!(Some(&set), rows.symbol_by_hand.as_ref());
+    assert_eq!(serde_json::to_string(&set).unwrap(), r#"{"staggered":true}"#);
+    let back = SymbolByHand::between(&now, &own);
+    assert_eq!((back.staggered, back.on(&now).0), (Some(false), own));
+    let plain = weld(r#","symbol_by_hand":{"staggered":true}"#);
+    assert!(plain.by_hand_refused().is_some_and(|why| why.contains("staggered needs lengths")), "{:?}", plain.by_hand_refused());
+}
+
 /// W503: a whole symbol keeps as set by hand only what it says other than the weld's own; `null` leaves a
 /// value off; a value the symbol cannot carry is told, and the side stays the weld's.
 #[test]
@@ -1754,6 +1829,38 @@ fn a_symbol_by_hand_holds_only_what_differs_w503() {
     let (kept, refused) = row.on(&own);
     assert_eq!((kept.arrow_side.clone(), kept.field, refused.len()), (own.arrow_side.clone(), true, 1));
     assert_ne!(kept.arrow_side.unwrap().contour, Some(Contour::Concave));
+}
+
+/// W554: numbers worked out for the symbol are written to a step. Four spots 29.999993 apart are 4 (30), 12.75 apart
+/// 4 (12.75), and in an inch design 1.0625 in (26.9875 mm) and a few nanometres apart 4 (1.0625). A fillet a5 with one
+/// leg of 8 has the other of 5 x 1.414 = 7.07, written 7.1; in inches, a5.08 (0.2 in) gives 0.283 in.
+#[test]
+fn a_spot_row_s_pitch_and_a_leg_of_the_throat_are_written_to_a_step_w554() {
+    use crate::symbol_drawing::{Convention, Size};
+    let side = |s: &WeldSettings, unit: f64| {
+        s.symbol_as_built(s.symbol().ok().as_ref(), &[], unit).unwrap().shown(Convention::Iso2553_2019B, unit).arrow_side.unwrap()
+    };
+    for (apart, unit, want) in [(29.999993, 1.0, 30.0), (12.75, 1.0, 12.75), (26.987503, 25.4, 1.0625)] {
+        let row = WeldSettings {
+            weld_type: "spot".into(),
+            size: [("d".to_owned(), 5.0)].into(),
+            spots_grouped: true,
+            picks: [("point".to_owned(), (0..4_u8).map(|n| pick(Some([f64::from(n) * apart, 0.0, 1.5]), None, None, None)).collect())].into(),
+            ..Default::default()
+        };
+        let series = side(&row, unit).intermittent.expect("an even row is labelled once");
+        assert!(series.count == Some(4) && (series.pitch_mm - want).abs() < 1e-9, "{series:?}");
+    }
+    for (a, z1, unit, want) in [(5.0, 8.0, 1.0, 7.1), (5.08, 7.62, 25.4, 0.283)] {
+        let fillet = WeldSettings {
+            weld_type: "fillet".into(),
+            size: [("a".to_owned(), a), ("z1".to_owned(), z1)].into(),
+            size_by_leg: false,
+            ..Default::default()
+        };
+        let size = side(&fillet, unit).size;
+        assert!(matches!(size, Some(Size::UnequalLegs { second_mm, .. }) if (second_mm - want).abs() < 1e-9), "{size:?}");
+    }
 }
 
 /// W582: spots clicked on a sheet are saved with the face clicked, not as fixed points, and an even row of them

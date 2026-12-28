@@ -285,7 +285,7 @@ const SPACER_BOX: [f64; 2] = [0.8, 0.6];
 const INSERT_SQUARE: f64 = 0.6;
 
 /// Centre-to-centre pitch, never the clear gap between elements. Each side has its own, or none
-/// where it is continuous (AWS A2.4:2012 Figure 10(B)); never a staggered arrangement.
+/// where it is continuous (AWS A2.4:2012 Figure 10(B)).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Intermittent {
@@ -424,6 +424,7 @@ pub(crate) fn to_step(v: f64, step: f64) -> f64 {
 pub(crate) fn measured(v: f64, mm_per_unit: f64) -> f64 {
     to_step(v, size_step(mm_per_unit) / 10.0)
 }
+
 impl Weld {
     /// The note as `convention` writes it, its lengths in the design's unit of `mm_per_unit` mm: what
     /// [`Weld::draw`] is given to show. For drawing only: the note kept is in mm.
@@ -597,11 +598,17 @@ impl Weld {
         Ok(())
     }
 
+    /// Whether both sides have lengths with a pitch, which can then be staggered.
+    pub fn rows_on_both_sides(&self) -> bool {
+        [&self.arrow_side, &self.other_side].into_iter().all(|side| side.as_ref().is_some_and(|side| side.intermittent.is_some()))
+    }
+
     /// Whether the lengths on one side lie opposite the spaces on the other.
     pub(crate) fn is_staggered(&self) -> bool {
         let row = |side: &Option<WeldSide>| side.as_ref().and_then(|s| s.intermittent).is_some_and(|row| row.staggered);
         row(&self.arrow_side) && row(&self.other_side)
     }
+
     /// A lossless, human-readable semantic summary, not a standards callout or a parser format.
     /// Values are in mm and retain their full stored precision; tail text is quoted.
     pub fn text(&self) -> Result<String> {
@@ -609,7 +616,13 @@ impl Weld {
         // (lengths opposite each other on both sides are a chain)
         let sides = self.arrow_side.as_ref().zip(self.other_side.as_ref());
         let chain = sides.is_some_and(|(a, b)| a.intermittent == b.intermittent && a.length_mm == b.length_mm);
-        let arrangement = if chain { "chain" } else { "intermittent" };
+        let arrangement = if self.is_staggered() {
+            "staggered"
+        } else if chain {
+            "chain"
+        } else {
+            "intermittent"
+        };
         let mut parts = Vec::new();
         for (name, side) in [("arrow", &self.arrow_side), ("other", &self.other_side)] {
             if let Some(s) = side {
@@ -980,6 +993,12 @@ impl Weld {
         there.then(|| if self.arrow_side.is_some() || self.other_side.is_none() { Side::Arrow } else { Side::Other })
     }
 
+    /// How wide the arrow side's sign is.
+    fn arrow_sign_width(&self, convention: Convention, g: f64) -> Result<f64> {
+        let standard = convention.standard();
+        self.arrow_side.as_ref().map_or(Ok(0.0), |side| Ok((standard.sign_size)((standard.sign)(side.kind)?, g)?.0))
+    }
+
     /// [`Layout::Signs`]: the reference line, from the all-around circle's edge or middle (`round_radius`) on, the
     /// dashed one beside it where there is one, and each side's sign with its lettering.
     fn signs_on_line(
@@ -1028,6 +1047,30 @@ impl Weld {
                 }
             }
         }
+        // staggered lengths: in ISO a "Z" across the line between n × l and (e) (2553:2019 5.3.2.3,
+        // Table 3 No. 13, Table 6 No. 2.6); in AWS no sign of its own but the two sides' signs offset
+        // (A2.4:2012 8.4.4, 13.7.4, Figure 33 (C))
+        let staggered = self.is_staggered();
+        let mut spaces: Vec<Text> = Vec::new();
+        let (with_zed, offset) = match standard.staggered {
+            Staggered::Zed => (staggered, 0.0),
+            Staggered::Offset(by) => (false, if staggered { by * g } else { 0.0 }),
+            Staggered::PartOfSign(by) => (false, if staggered { by * self.arrow_sign_width(convention, g)? } else { 0.0 }),
+        };
+        if with_zed {
+            for label in labels.iter_mut().filter(|t| matches!(t.role, TextRole::Length(_))) {
+                let Some(at) = label.text.rfind('(') else { continue };
+                let space = label.text.split_off(at);
+                label.text.truncate(label.text.trim_end().len());
+                let mut wide = |text: &str| {
+                    let width = measure(text, h);
+                    require(width.is_finite() && width > 0.0 && width <= 1000.0, "text metric must be finite, positive and at most 1000 mm")?;
+                    Ok::<f64, Invalid>(width)
+                };
+                label.width_mm = wide(&label.text)?;
+                spaces.push(Text { role: label.role, width_mm: wide(&space)?, text: space, baseline: Vec2::ZERO, height_mm: h });
+            }
+        }
         let left = labels.iter().filter(|t| matches!(t.role, TextRole::Size(_) | TextRole::Fillet(_))).map(|t| t.width_mm).fold(0.0, f64::max);
         let right = labels.iter().filter(|t| matches!(t.role, TextRole::Length(_))).map(|t| t.width_mm).fold(0.0, f64::max);
         let mut symbol_width = g;
@@ -1035,7 +1078,11 @@ impl Weld {
             symbol_width = symbol_width.max((standard.sign_size)((standard.sign)(s.kind)?, g)?.0);
         }
         let x = 3.0 * h + left;
-        let end = x + symbol_width + right + 3.0 * h;
+        let along = |side: Side| if side == Side::Other { x + offset } else { x };
+        // the middle of the "Z", past the longer n × l
+        let zed = x + symbol_width + h + right + ZED_ROOM * h;
+        let right = if spaces.is_empty() { right } else { right + 2.0 * ZED_ROOM * h + spaces.iter().map(|t| t.width_mm).fold(0.0, f64::max) };
+        let end = x + offset + symbol_width + right + 3.0 * h;
         let mut drawing = Drawing { convention, items: Vec::new(), text: Vec::new(), reference_length_mm: end };
         let own = &standard.rules.drawn;
         let thin = own.line_width * d;
@@ -1077,10 +1124,24 @@ impl Weld {
                 (TextRole::Fillet(_), Some(groove)) => y + sign * fillet_over(standard, groove.kind, g)?.0,
                 _ => y,
             };
+            let x = along(side);
             label.baseline =
                 Vec2::new(if left_label { x - h - label.width_mm } else { x + symbol_width + h }, y + if sign > 0.0 { 0.25 * h } else { -1.25 * h });
         }
+        for space in &mut spaces {
+            let y = labels.iter().find(|t| t.role == space.role).map_or(0.0, |t| t.baseline.y);
+            space.baseline = Vec2::new(zed + ZED_ROOM * h, y);
+        }
+        if !spaces.is_empty() {
+            let [high, lean, bar] = own.zed.map(|part| part * g);
+            // (past the lettering by the dashed line too, where there is one)
+            let high = high + dashed;
+            let (top, foot) = (zed + lean, zed - lean);
+            let path = vec![line(top - bar, high, top, high), line(top, high, foot, -high), line(foot, -high, foot + bar, -high)];
+            stroke(&mut drawing.items, path, false, d);
+        }
         drawing.text = labels;
+        drawing.text.extend(spaces);
         if let (Some(side), Some(part)) = (self.three_sided(convention), own.three_sides) {
             let (y, sign) = position(side);
             let [from, wide, high] = part.map(|part| part * g);
@@ -1102,6 +1163,7 @@ impl Weld {
         for (side, spec) in [(Side::Arrow, &self.arrow_side), (Side::Other, &self.other_side)] {
             if let Some(s) = spec {
                 let (y, sign) = position(side);
+                let x = along(side);
                 let kind = (standard.sign)(s.kind)?;
                 let (w, height) = (standard.sign_size)(kind, g)?;
                 let y = if s.kind.is_centred() { y - sign * height / 2.0 } else { y };
@@ -1358,6 +1420,9 @@ fn mark_contour(contour: Contour) -> crate::symbol_mark::WeldContour {
 pub(crate) const ZED_HIGH: f64 = 1.7;
 pub(crate) const ZED_LEAN: f64 = 0.45;
 pub(crate) const ZED_BAR: f64 = 1.05;
+/// The room between its middle and the lettering on either side, in lettering heights: as drawn there.
+const ZED_ROOM: f64 = 0.6;
+
 /// From one line of the tail to the next, in lettering heights: as ISO 2553:2019 Figure 6 a) draws
 /// them, 1.8 times its capitals, which are some 0.7 of the height.
 const TAIL_STEP: f64 = 1.25;
@@ -1551,4 +1616,3 @@ pub(crate) fn elementary(items: &mut Vec<Item>, kind: Kind, x: f64, y: f64, w: f
 #[cfg(test)]
 #[path = "symbol_drawing_tests.rs"]
 mod tests;
-

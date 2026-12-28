@@ -54,7 +54,8 @@ impl WeldPanelState {
     /// The shape as it is sent, with what is typed alone: weld.create takes the standard's for the rest, or asks for it.
     pub(crate) fn projection_sent(&self) -> serde_json::Value {
         let own = &self.projection;
-        let mut sent = serde_json::json!({"shape": ["round", "long", "ring"].get(own.shape).copied().unwrap_or("round")});
+        let shape = ["round", "long", "ring"].get(own.shape).copied().unwrap_or("round");
+        let mut sent = serde_json::json!({ "shape": shape });
         let (key, text) = if own.shape == 1 { ("length", &own.length) } else { ("inner", &own.inner) };
         if own.shape != 0 && !text.trim().is_empty() {
             sent[key] = serde_json::json!(text.trim());

@@ -272,10 +272,6 @@ pub(super) fn around(s: &WeldSettings, parts: &[(&str, &Body)], level: Level) ->
     Some(Ok(built))
 }
 
-/// A run as [`WeldNotice::RunSizes`] names it: the picks of its `joint`, and the `share` of the size asked it has.
-pub(super) fn run_of(joint: &FilletPick, share: f64, parts: &[(&str, &Body)]) -> Option<(Vec<WeldPick>, f64)> {
-    Some((face_picks(std::slice::from_ref(joint), parts)?, share))
-}
 /// The faces of each of `joints`, as picks.
 pub(super) fn face_picks(joints: &[FilletPick], parts: &[(&str, &Body)]) -> Option<Vec<WeldPick>> {
     let mut picks = Vec::new();

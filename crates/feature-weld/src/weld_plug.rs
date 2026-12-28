@@ -676,31 +676,21 @@ fn longest_slot(thickness: f64) -> f64 {
 /// The hole of `part` with face `wall`, read from each end: the part's thickness, the hole's width there and,
 /// where it is not round, its length. Empty where it cannot be read.
 fn hole_sizes(part: &Body, wall: usize, tol: f64) -> Vec<(f64, f64, Option<f64>)> {
-    holes_over(part, None, Some(wall), tol).unwrap_or_default().iter().filter_map(|hole| hole_size(part, hole)).collect()
-}
-
-/// [`hole_sizes`] of one `hole`, at its bottom face.
-fn hole_size(part: &Body, hole: &Hole) -> Option<(f64, f64, Option<f64>)> {
-    if let Some(rim) = round_loop(part, &hole.bottom_loop).ok()? {
-        return Some((hole.thickness, 2.0 * rim.first()?.radius, None));
-    }
-    // (each edge's two ends and seven points between: a slot's straight sides give its width)
-    let mut points = Vec::new();
-    for &e in &hole.bottom_loop {
-        for k in 0..=8 {
-            points.push(solidcraft_kernel::datum::point_along_edge(part, e, f64::from(k) / 8.0).ok()?.0.into());
+    let size = |hole: Hole| {
+        if let Some(rim) = round_loop(part, &hole.bottom_loop).ok()? {
+            return Some((hole.thickness, 2.0 * rim.first()?.radius, None));
         }
-    }
-    let [width, length] = cad_geom::vector::narrowest_span(&points, hole.up)?;
-    Some((hole.thickness, width, Some(length)))
-}
-
-/// How wide the hole of `top` with face `wall` is where it meets `below` (the faying surface), and whether it is
-/// a slot, not round: what a plug weld's symbol gives (ISO 2553:2019 5.6, 5.7). None where a part stands in the
-/// hole, in a curved plate, and for a hole that cannot be read.
-pub fn faying_width(top: &Body, below: &Body, wall: usize) -> Option<(f64, bool)> {
-    let hole = find_hole(top, below, wall, profiles::zone_tolerance().ok()?).ok().filter(|hole| hole.room.is_none())?;
-    hole_size(top, &hole).map(|(_, width, length)| (width, length.is_some()))
+        // (each edge's two ends and seven points between: a slot's straight sides give its width)
+        let mut points = Vec::new();
+        for &e in &hole.bottom_loop {
+            for k in 0..=8 {
+                points.push(solidcraft_kernel::datum::point_along_edge(part, e, f64::from(k) / 8.0).ok()?.0.into());
+            }
+        }
+        let [width, length] = cad_geom::vector::narrowest_span(&points, hole.up)?;
+        Some((hole.thickness, width, Some(length)))
+    };
+    holes_over(part, None, Some(wall), tol).unwrap_or_default().into_iter().filter_map(size).collect()
 }
 
 /// How the hole of `part` with face `wall` is past what the standard allows a plug or slot weld, in words
@@ -771,6 +761,30 @@ fn points_along(b: &Body, edges: &[usize]) -> Result<Vec<[f64; 3]>> {
     Ok(points)
 }
 
+/// Where the hole `hole` of `top` runs on in `below` with the same outline, so that nothing of `below` lies under it: a
+/// face of the hole there, and how far under `top` it begins. `None` where none does; a tube's bore ([`is_bore`]) is none.
+pub(crate) fn runs_on(top: &Body, hole: &PlugHole, below: &Body) -> Option<(usize, f64)> {
+    let holes = through_holes(below).ok()?;
+    if holes.is_empty() {
+        return None;
+    }
+    let of_hole = |e: &usize| edge_faces(top, *e).iter().any(|f| hole.faces.contains(f));
+    let rim: Vec<usize> = face_loops(top, hole.ends[1]).concat().into_iter().filter(of_hole).collect();
+    let points = points_along(top, &rim).ok()?;
+    let level = |face: usize| Some(below.face_square_level(face, v3(hole.up), v3(hole.at)).ok()??.level);
+    holes.into_iter().find_map(|h| {
+        let gap = -level(h.ends[0])?.max(level(h.ends[1])?);
+        let on_wall = |p: &[f64; 3]| {
+            let q = affine::parallelogram_point(*p, hole.up, [0.0; 3], -gap, 0.0);
+            below.closest_to_point(&h.faces, &[], q).ok().flatten().is_some_and(|c| c.distance <= TOUCH)
+        };
+        if gap < -TOUCH || points.is_empty() || !points.iter().all(on_wall) || is_bore(below, &h) {
+            return None;
+        }
+        Some((*h.faces.first()?, gap.max(0.0)))
+    })
+}
+
 /// Every closed hole through `part` with flat ends, once from each end: a stack is read up from its rim on
 /// the lower face, whichever that is.
 ///
@@ -787,16 +801,10 @@ fn listed(h: Hole) -> PlugHole {
 /// Where the hole of `top` over `below` whose face is `wall` opens: the middle of its outline on
 /// the top face, and the way up out of it. Where a plug weld's symbol points.
 ///
-/// # Errors
-/// As [`gap_below`].
-pub fn hole_mouth(top: &Body, below: &Body, wall: usize) -> Result<([f64; 3], [f64; 3])> {
-    mouth_among(top, below, &[], wall)
-}
-
-/// [`hole_mouth`] among the parts `others`, as [`plug_among`] fills it.
+/// Among the parts `others`, as [`plug_among`] fills it.
 ///
 /// # Errors
-/// As [`hole_mouth`].
+/// As [`gap_below`].
 pub(crate) fn mouth_among(top: &Body, below: &Body, others: &[&Body], wall: usize) -> Result<([f64; 3], [f64; 3])> {
     let tol = profiles::zone_tolerance()?;
     match find_hole(top, below, wall, tol) {
@@ -806,7 +814,7 @@ pub(crate) fn mouth_among(top: &Body, below: &Body, others: &[&Body], wall: usiz
     }
 }
 
-/// [`hole_mouth`] of a hole with no part under it, filled by [`shut_weld`] from `from`.
+/// As `mouth_among` of a hole with no part under it, filled by [`shut_weld`] from `from`.
 ///
 /// # Errors
 /// As [`shut_weld`].
@@ -1197,7 +1205,7 @@ fn above(fill: &Body, up: [f64; 3], at: [f64; 3], depth: f64) -> Result<Body> {
 
 /// A block standing on the plane through `centre` square to `up`, `height` high, its sides `half` out from
 /// `centre`.
-fn block(centre: [f64; 3], up: [f64; 3], half: f64, height: f64) -> Result<Body> {
+pub(crate) fn block(centre: [f64; 3], up: [f64; 3], half: f64, height: f64) -> Result<Body> {
     // the kernel chooses a direction itself when x runs along up
     let [_, u] = affine::orthonormal_axes(up, [1.0, 0.0, 0.0])?;
     let w = affine::apply_point(&affine::rotation([0.0; 3], up, FRAC_PI_2)?, u);

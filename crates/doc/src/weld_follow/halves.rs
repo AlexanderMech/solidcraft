@@ -5,10 +5,10 @@
 
 use cad_values::Vec3;
 
-use super::{TOUCH, inside, kept, saved_point_on};
+use super::{TOUCH, inside, kept};
 use crate::ModelBody;
 use crate::history_names::{Match, matches_read};
-use crate::name_lookup::{edge_pieces, face_pieces, faces_with_stem, locate_edge};
+use crate::name_lookup::{edge_pieces, face_pieces};
 use crate::naming;
 use crate::persistent_name::{FaceName, made_by};
 use crate::piece_names::strip_edge_number;
@@ -111,27 +111,6 @@ fn family<'a>(part: &'a ModelBody, name: &str, edge: bool, parts: &[&'a ModelBod
         }
     }
     all
-}
-
-/// The half `pick` is on since `part`, which it was picked on, was cut in two: where `part` has nothing left of its
-/// face or edge, the one that has; for a `place` (a spot's point), the one it lies on.
-// shortcut: a weld edited while its part is cut keeps that half's name, so such a pick is lost when the cut is taken out
-// again; find the whole part by the name then, when a design asks for it
-pub(super) fn home<'a>(pick: &WeldPick, place: bool, part: &'a ModelBody, parts: &[&'a ModelBody]) -> Option<&'a ModelBody> {
-    let name = pick.name.as_deref()?;
-    if part.body.is_mesh() {
-        return None;
-    }
-    let edge = pick.edge.is_some();
-    let holds = |b: &ModelBody| named(b, name, edge).into_iter().any(|i| saved_point_on(b, pick, i));
-    let left = match pick.edge {
-        Some(at) => locate_edge(part, name, Vec3::from(at)).is_ok() || !edge_pieces(part, name).is_empty(),
-        None => !faces_with_stem(part, name).is_empty(),
-    };
-    if left && (!place || holds(part)) {
-        return None;
-    }
-    family(part, name, edge, parts).into_iter().skip(1).find(|b| !left || holds(b))
 }
 
 /// The parts of the weld `settings` that later cuts made bodies of ([`WeldSettings::halves`]): their names, the body

@@ -65,7 +65,16 @@ pub(super) fn held_in_parts(s: &WeldSettings, parts: &[(&str, &Body)]) -> Option
         Some(deep) => held.size.insert("s".to_owned(), deep),
         None => held.size.remove("s"),
     };
-    Some((held, WeldNotice::PenetrationHeld { asked, built, part: name.to_owned() }))
+    Some((held, held_told(asked, built, name)))
+}
+
+/// Tells that the throat with penetration `asked` would come out at the back of `part`, and how deep it is `built`.
+pub(super) fn held_told(asked: f64, built: Option<f64>, part: &str) -> WeldNotice {
+    let built = match built {
+        Some(deep) => format!("it is built {deep:.2} mm deep, the deepest that stays inside"),
+        None => "there is no room for any, and the weld is built without it".to_owned(),
+    };
+    WeldNotice::Curved(format!("A throat with penetration (s) of {asked:.2} mm would come out at the back of {part}: {built}."))
 }
 
 /// The throat with penetration `asked` where it `holds`, else the deepest whole tenth of a mm that does.

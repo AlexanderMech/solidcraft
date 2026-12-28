@@ -9,14 +9,8 @@ use super::{
     vunit,
 };
 use crate::weld::{WeldPick, WeldSettings};
-use crate::weld_joints::max_gap;
 
 type P3 = [f64; 3];
-
-/// The widest gap a fillet bridges as the Weld panel opens one.
-pub(super) fn bridged() -> f64 {
-    max_gap(&WeldSettings::default(), None).map_or(DEFAULT_REACH_MM, |limit| limit.mm)
-}
 
 /// A straight edge of a flat face: a point on it, its unit direction, its stretch along that, and the flat
 /// face across it with its normal.

@@ -517,8 +517,8 @@ fn fill_round(
         let (Some(left), Some(right), Some(root)) = (walls[0].first(), walls[1].first(), walls[0].last()) else {
             return Err(GrooveRefusal::Invalid("a wall with no line or arc").into());
         };
-        let x = (ends(right).0.y - ends(left).0.y).signum();
-        let y = (ends(left).0.x - ends(root).1.x).signum();
+        let x = (ends(right).0 - ends(left).0).y.signum();
+        let y = (ends(left).0 - ends(root).1).x.signum();
         // (a disc that touches its ring: across from the disc to the ring, whose face runs on outward)
         let toe = ends(left).0;
         let beside = v(affine::parallelogram_point(origin, axis, radial, toe.x, toe.y + MARK_HEIGHT));
@@ -651,7 +651,7 @@ fn fill_round(
         t_fill([left_wall, right_wall], picks, parts, (&section, turn), options, fillet, zone)?
     } else if let (Some(first), Some(last), true) = (left_wall.first(), left_wall.last(), shut) {
         let (toe, root) = (ends(first).0, ends(last).1);
-        let width = Seam { at: toe, normal: Vec2::new(0.0, 1.0), thickness: toe.y - root.y, step: 0.0 }.mark_width();
+        let width = Seam { at: toe, normal: Vec2::new(0.0, 1.0), thickness: (toe - root).y, step: 0.0 }.mark_width();
         let region = Region2 { outer: Loop2::polygon(&fold.strip(width / 2.0, MARK_HEIGHT)), holes: Vec::new() };
         ChannelFill { region, channel_depth: 0.0, filled_depth: 0.0, through: false, notes: Vec::new() }
     } else if let Some(fill) = blended()? {

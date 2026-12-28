@@ -272,6 +272,28 @@ impl Apart {
         Some(Self { size, face, joints, bends })
     }
 
+    /// The start, the middle and the end of each joint, on its root.
+    pub(super) fn places(&self) -> Vec<[[f64; 3]; 3]> {
+        let of = |joint: &Joint| match joint {
+            Joint::Straight(c) => [c.from, 0.5 * (c.from + c.to), c.to].map(|t| vadd(c.root, vscale(c.along, t))),
+            Joint::Round(Bend { ring, arc: [a, b], .. }) => [*a, 0.5 * (a + b), *b].map(|t| ring_foot(ring.centre, ring.radius, ring.y, ring.z, t).0),
+        };
+        self.joints.iter().map(of).collect()
+    }
+
+    /// The bead along joint `k`, square ended, `from` and `to` as shares of the joint's length.
+    pub(super) fn bead(&self, parts: &[(&str, &Body)], k: usize, [from, to]: [f64; 2]) -> Option<Body> {
+        match self.joints.get(k)? {
+            Joint::Straight(c) => {
+                let at = |t: f64| c.from + t * (c.to - c.from);
+                extrude_planar_regions(&c.frame, std::slice::from_ref(&c.region), at(from), at(to)).ok()
+            }
+            Joint::Round(bend) => {
+                let [a, b] = bend.arc;
+                turned_along(bend, parts, self.size, self.face, [from, to].map(|t| a + t * (b - a)))
+            }
+        }
+    }
 }
 
 /// The joints the fillet `s` is laid on, its arrow side's.

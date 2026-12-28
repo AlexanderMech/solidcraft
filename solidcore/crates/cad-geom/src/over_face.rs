@@ -50,8 +50,9 @@ impl Place {
 pub fn turn(places: &[Place]) -> f64 {
     let between = |a: Vec3, b: Vec3| a.cross(b).len().det_atan2(a.dot(b));
     places
-        .windows(2)
-        .map(|two| between(two[0].out, two[1].out))
+        .iter()
+        .zip(places.iter().skip(1))
+        .map(|(one, next)| between(one.out, next.out))
         .sum()
 }
 

@@ -33,6 +33,7 @@ use crate::weld_fillet_apart::FilletNotice as Apart;
 use crate::weld_joints::{DEFAULT_REACH_MM, FoundJoint, JointKind, corners_within, find_joints, max_gap};
 
 mod curved_floor;
+mod round;
 
 pub(super) use curved_floor::{over_curved, row_over_curved, under};
 
@@ -47,7 +48,7 @@ type Named = ([[f64; 3]; 2], [(usize, usize, [f64; 3]); 2]);
 
 /// Whether the weld `s` is laid on all of its joint, wherever it is clicked; so is every other type.
 pub(super) fn on_whole_joint(s: &WeldSettings) -> bool {
-    let lengths = s.extent.is_some() || s.spans.is_some();
+    let lengths = s.extent.is_some() || s.spans.is_some() || s.spans_of(true).is_some();
     s.weld_type != "fillet" || s.path.is_some() || s.all_around || s.stretch.is_some() || lengths
 }
 
@@ -356,7 +357,9 @@ pub(super) fn only_clicked(s: &WeldSettings, parts: &[(&str, &Body)], built: &mu
     let Ok(line) = picked(s, "line", parts) else { return Ok(()) };
     let picks = fillet_joints(&line, parts).0;
     // (a bead in one piece lies on one foot, or runs on over the openings; across a gap maybe not on the foot clicked)
-    let off_the_floor = |pick: &FilletPick| stand_apart(pick, parts) || joint_faces(pick, parts).is_some_and(|named| uneven(&named, parts));
+    // (nor on a round foot that openings part: its tube clicked alone is that one foot's edge, whose bead is one piece, W673)
+    let in_feet = |named: &Named| uneven(named, parts) || round::feet(named, parts).is_some();
+    let off_the_floor = |pick: &FilletPick| stand_apart(pick, parts) || joint_faces(pick, parts).is_some_and(|named| in_feet(&named));
     let gapped = || built.notices.iter().any(of_the_gap) || picks.iter().any(off_the_floor);
     if pieces.iter().map(Vec::len).sum::<usize>() < 2 && !gapped() {
         return Ok(());
@@ -426,7 +429,7 @@ pub(super) fn only_clicked(s: &WeldSettings, parts: &[(&str, &Body)], built: &mu
             for (l, line) in lines.iter().enumerate() {
                 let kept = |foot: usize| near.contains(&(l, foot)) || near.iter().all(|&(k, _)| k != l);
                 let (own, left): (Vec<(usize, Vec<Stretch>)>, Vec<(usize, Vec<Stretch>)>) =
-                    by_stretch(line).into_iter().enumerate().partition(|(foot, _)| kept(*foot));
+                    by_stretch(&named, line, parts).into_iter().enumerate().partition(|(foot, _)| kept(*foot));
                 let own: Vec<Stretch> = own.into_iter().flat_map(|(_, foot)| foot).collect();
                 let left: Vec<Vec<Stretch>> = left.into_iter().map(|(_, foot)| foot).collect();
                 if side == 0 {
@@ -788,14 +791,25 @@ fn stretches(named: &Named, parts: &[(&str, &Body)]) -> Vec<FoundJoint> {
     on_feet(found)
 }
 
+/// The stretches of each foot of `line`, one of the lines [`feet`] reads the joint `named` in.
+fn by_stretch(named: &Named, line: &[Foot], parts: &[(&str, &Body)]) -> Vec<Vec<Stretch>> {
+    // (places on the ring itself: a chord leaves it)
+    let arc = |arc: round::Arc| -> Stretch { (arc.chords.iter().map(|&[p, _]| [p, p]).collect(), arc.length) };
+    match round::feet(named, parts) {
+        Some(feet) => feet.into_iter().map(|foot| foot.into_iter().map(arc).collect()).collect(),
+        None => line.iter().map(|foot| foot.iter().map(|&path| (vec![path], run_length(path))).collect()).collect(),
+    }
+}
+
 /// The straight stretches of the joint `named`, by the line they lie on and the foot of the standing part they
 /// are on; a round foot that openings part as one line of its arcs ([`round::feet`]). An opening parts two feet
 /// where nothing stands in it: no wall over a hole in the floor, no rib crossing the joint.
 fn feet(named: &Named, parts: &[(&str, &Body)]) -> Vec<Vec<Foot>> {
-    let (pair, on) = *named;
-    let [a, b] = on.map(|(part, face, _)| (part, face));
-    let one_part = a.0 == b.0;
-    let pieces: Vec<JointRead> = if one_part {
+    if let Some(feet) = round::feet(named, parts) {
+        return vec![feet.into_iter().map(|foot| foot.into_iter().flat_map(|arc| arc.chords).collect()).collect()];
+    }
+    let [a, b] = named.1.map(|(part, face, _)| (part, face));
+    let pieces: Vec<JointRead> = if a.0 == b.0 {
         let body = parts[a.0].1;
         let edges = body.edge_faces_and_points();
         let read = |(edge, _): (usize, [usize; 2])| {
@@ -807,37 +821,8 @@ fn feet(named: &Named, parts: &[(&str, &Body)]) -> Vec<Vec<Foot>> {
     } else {
         openings::runs(&stretches(named, parts))
     };
-    let [stand, seat] = standing_first(pair, on, parts).map(|k| on[k]);
-    let wall = parts[stand.0].1;
-    let stands_on = |[p, q]: Path| {
-        let middle = openings::between([p, q], 0.5);
-        // (one part's own floor is there in any opening: its wall, or metal over both)
-        if one_part
-            && (wall.point_lies_on_face(stand.1, middle.into(), TOUCH).ok().flatten().is_some()
-                || matches!(wall.classify_point(middle.into()), Ok(PointClass::Inside)))
-        {
-            return true;
-        }
-        // (as far off the joint's line as the wall is beside the opening, across a gap)
-        let reach = [p, q].map(|end| distance_within(wall, end, DEFAULT_REACH_MM)).into_iter().fold(0.0, f64::max) + TOUCH;
-        parts.iter().enumerate().any(|(i, (_, body))| i != seat.0 && distance_within(body, middle, reach) <= reach)
-    };
-    let by_foot = |line: Vec<Path>| {
-        let mut feet: Vec<Foot> = Vec::new();
-        for path in line {
-            match feet.last_mut() {
-                Some(foot) if foot.last().is_some_and(|last| stands_on([last[1], path[0]])) => foot.push(path),
-                _ => feet.push(vec![path]),
-            }
-        }
-        feet
-    };
-    openings::lines(&pieces).into_iter().map(by_foot).collect()
-}
-
-/// Each foot of `line` as the stretches it is kept or left bare in, one for each of its pieces.
-fn by_stretch(line: &[Foot]) -> Vec<Vec<Stretch>> {
-    line.iter().map(|foot| foot.iter().map(|&path| (vec![path], run_length(path))).collect()).collect()
+    let lines = in_feet(named, &pieces, parts);
+    if a.0 == b.0 { lines } else { one_wall(named, lines, parts) }
 }
 
 /// How far off the floor (`off`, [`off_floor`]) a foot stands that is level over it; `None` for one that leans or is sunk in it.
@@ -999,4 +984,3 @@ fn off(piece: &Body, paths: &[Path], reach: f64) -> f64 {
     let places = paths.iter().flat_map(|&path| (2..=6).map(move |k| openings::between(path, f64::from(k) / 8.0)));
     places.map(|q| if piece.contains(q.into()) { 0.0 } else { distance_within(piece, q, reach) }).fold(f64::INFINITY, f64::min)
 }
-

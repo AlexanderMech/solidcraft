@@ -3,9 +3,10 @@
 //! its own. Here each is built as if it were picked alone, and the beads are put together; the caller cuts
 //! them at the parts and joins those that cross.
 
+use super::lying;
 use super::{
     BuiltWeld, MOST_JOINTS_ALONE, Picked, Result, TOUCH, WeldBuildRefusal, WeldNotice, arr, as_face_picks, boxes_beyond, build_any, corners, cross,
-    distance_within, faces_meet, fillet_joints, gapped, in_plain_words, joint_faces, joint_picks, lying, openings, other_kinds, picked, vunit, walls,
+    distance_within, faces_meet, fillet_joints, gapped, in_plain_words, joint_faces, joint_picks, openings, other_kinds, picked, planes_fillet, vunit,
 };
 use crate::weld::{WeldPick, WeldSettings};
 use crate::weld_fillet::{FilletPick, FilletRefusal};
@@ -26,10 +27,6 @@ pub(super) fn mended(
 ) -> Result<(BuiltWeld, Option<WeldPick>)> {
     let done = |built: &BuiltWeld| !reduced(built) && skipped(built) == 0;
     if s.weld_type != "fillet" || s.all_around || s.stretch.is_some() || whole.as_ref().is_ok_and(|(built, _)| done(built)) {
-        return whole;
-    }
-    // (one bead over the notched corners its runs turn at stays one, at the size that fits: F7)
-    if whole.as_ref().is_ok_and(|(built, _)| built.bodies.len() == 1) && walls::turns_corners(s, parts) {
         return whole;
     }
     // (lengths that all lie over an opening of the joint: on a piece of it alone they would lie elsewhere)
@@ -112,6 +109,64 @@ pub(super) fn mended(
         built.notices.push(WeldNotice::PicksSkipped { count: left_out });
     }
     Ok((built, start))
+}
+
+/// The fillet `s` on flat faces picked two and two, each two of a pair of parts that touch, their corner lying off
+/// one of the parts (a hopper's plate standing out past its spout's side, B33-4): every two the weld they are
+/// alone ([`planes_fillet`]). One by one the spout's side named its joint with the narrow underside of the plate
+/// that nobody picked, and the bead was as small as that. `None` where two of the faces meet, or one of them
+/// makes no such corner.
+pub(super) fn by_planes(s: &WeldSettings, parts: &[(&str, &Body)], curved: bool) -> Option<BuiltWeld> {
+    if s.weld_type != "fillet" || s.all_around || s.stretch.is_some() {
+        return None;
+    }
+    let line = picked(s, "line", parts).ok()?;
+    let group = s.picks.get("line").filter(|group| group.len() == line.len())?;
+    let faces: Vec<(&Picked, [f64; 3])> = line.iter().map(|p| if p.edge { None } else { Some((p, p.at?)) }).collect::<Option<_>>()?;
+    let count = faces.len();
+    if !(4..=2 * MOST_JOINTS_ALONE).contains(&count) {
+        return None;
+    }
+    let pairs: Vec<[usize; 2]> = (0..count).flat_map(|i| (i + 1..count).map(move |j| [i, j])).collect();
+    if pairs.iter().any(|&[i, j]| faces_meet(faces[i], faces[j], parts).is_some()) {
+        return None;
+    }
+    let mut used = vec![false; count];
+    let mut welds: Vec<BuiltWeld> = Vec::new();
+    let mut joints: Vec<[(usize, usize); 2]> = Vec::new();
+    for [i, j] in pairs {
+        if faces[i].0.part == faces[j].0.part {
+            continue;
+        }
+        // (a face clicked twice, a base beside each of its two flanks, names a joint once)
+        let mut joint = [i, j].map(|k| (faces[k].0.part, faces[k].0.index));
+        joint.sort_unstable();
+        if joints.contains(&joint) {
+            (used[i], used[j]) = (true, true);
+            continue;
+        }
+        let mut one = s.clone();
+        one.picks.insert("line".to_owned(), vec![group[i].clone(), group[j].clone()]);
+        if planes_fillet(&one, parts).is_none() {
+            continue;
+        }
+        let (mut built, _) = build_any(&one, parts, None, curved).ok()?;
+        built.notices.iter_mut().for_each(|n| number(n, welds.len()));
+        welds.push(built);
+        joints.push(joint);
+        (used[i], used[j]) = (true, true);
+    }
+    if used.contains(&false) {
+        return None;
+    }
+    let mut welds = welds.into_iter();
+    let mut built = welds.next()?;
+    for mut more in welds {
+        gapped::one_path(&mut built, &mut more);
+        built.bodies.extend(more.bodies);
+        built.notices.extend(more.notices);
+    }
+    Some(built)
 }
 
 /// Whether a weld was made smaller than asked.

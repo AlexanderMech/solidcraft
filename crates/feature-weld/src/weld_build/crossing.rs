@@ -7,11 +7,12 @@
 //! toes run on over the bars as two closed curves, one on each, and the face spans from the one to
 //! the other. The bead is a collar with that face, less both bars.
 
+use crate::weld_fillet::{ENDS_SHORTENED, row_round};
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 
 use cad_geom::about_line::arc_under;
 use cad_geom::det::DetMath;
-use cad_geom::ring_passes::{PassPlace, RingSection, length_in_half, nose, ramp, square_size};
+use cad_geom::ring_passes::{PassPlace, RingSection, length_in_half, nose, ramp};
 use cad_geom::round_toes::{RoundSkin, RunOut, rounded};
 use cad_geom::track::{self, Skin};
 use solidcraft_geom::PlaneGeom;
@@ -25,9 +26,8 @@ use super::{
     fillet_faces, fillet_size, float_fill, lying, picked, row_of, toe_openings, toe_runs, vadd, vscale, vsub, vunit,
 };
 use crate::weld::WeldSettings;
-use crate::weld_fillet::{ENDS_SHORTENED, FilletFace, FilletSize, PlacedSection, row_round};
+use crate::weld_fillet::{FilletFace, FilletSize, PlacedSection, row_spans};
 use crate::weld_tolerance::{Deviation, Joint, Sizes};
-use crate::weld_passes::{auto_layout, check_layout, pass_limits};
 
 /// The least angle two bars cross at (its sine, 15 degrees): nearer in line they lie side by side.
 const LEAST_CROSSING: f64 = 0.258_819_045_102_520_74;
@@ -873,17 +873,6 @@ fn build(s: &WeldSettings, parts: &[(&str, &Body)], on: &Crossing, half: Option<
         let name = parts[part].0;
         told.push(WeldNotice::Curved(format!("{name} ends beside the crossing: the bead stops level with its end.")));
     }
-    if let Some(leg) = leg
-        && let Some((layout, tell)) = passes_laid(s, &collar, leg)?
-    {
-        match collar.in_passes(&layout, s.passes_vertical, &built.bodies) {
-            Some(passes) => {
-                built.bodies = passes;
-                told.extend(tell);
-            }
-            None => told.push(WeldNotice::PassesNotShown),
-        }
-    }
     if let Some((half, _)) = half {
         let mut kept = Vec::new();
         for bead in &built.bodies {
@@ -932,13 +921,11 @@ fn lengths(s: &WeldSettings, collar: &Collar, ends: &[WireEnd], beads: Vec<Body>
     let run_at = |along: f64| if back { start + long - along } else { start + along };
     let mut notices = vec![WeldNotice::PathLength { length: long }];
     let Some(row) = row_of(s, 0.0, false) else {
-        if half.is_none() {
-            notices.extend([WeldNotice::AllAround, WeldNotice::PathCloses]);
-        }
+        notices.push(WeldNotice::AllAround);
         return Ok(BuiltWeld { bodies: beads, notices });
     };
     let mut told = Vec::new();
-    let laid = row_round(&row, length, true, 1, &mut told)?;
+    let laid = row_spans(&row, length, 1, &mut told)?;
     // (a half has two ends)
     let laid = if half.is_some() {
         told.clear();
@@ -1059,33 +1046,6 @@ fn lengths(s: &WeldSettings, collar: &Collar, ends: &[WireEnd], beads: Vec<Body>
     Ok(BuiltWeld { bodies, notices })
 }
 
-/// The layout of the passes the bead of `collar` is laid in, and what the user is told of it, as [`super::passes_at`] has
-/// them, its section read as between flat faces square to each other, as its legs are; `leg` the longer one asked. None for
-/// one pass.
-fn passes_laid(s: &WeldSettings, collar: &Collar, leg: f64) -> Result<Option<(Vec<u32>, Vec<WeldNotice>)>> {
-    let mut tell = Vec::new();
-    let layout = if s.passes_shown && !s.passes.is_empty() {
-        s.passes.clone()
-    } else {
-        let limits = pass_limits(s.process.as_deref(), s.position.as_deref(), true);
-        let (high, wide, area) = square_size(collar.legs, collar.bows);
-        let size = if s.passes_vertical { (wide, high, area) } else { (high, wide, area) };
-        let Some(layout) = auto_layout(true, size.0, size.1, area, leg, limits.as_ref(), s.pass_height) else {
-            return Ok(None);
-        };
-        if let (None, Some(l)) = (s.pass_height, limits) {
-            tell.push(WeldNotice::PassesByThemselves { passes: layout.iter().sum(), limit: l.fillet, table: l.table });
-        }
-        layout
-    };
-    check_layout(&layout)?;
-    if layout.iter().sum::<u32>() <= 1 {
-        return Ok(None);
-    }
-    tell.push(WeldNotice::PassLayout { layout: layout.clone() });
-    Ok(Some((layout, tell)))
-}
-
 /// Whether the picks of a fillet name two crossing bars, for the weld type the clicks mean and for
 /// what the panel offers: such a weld runs closed round the crossing.
 pub(super) fn closed_round(s: &WeldSettings, parts: &[(&str, &Body)]) -> bool {
@@ -1107,7 +1067,7 @@ fn penetration(s: &WeldSettings, parts: &[(&str, &Body)], collar: &Collar) -> (O
     };
     let deep = super::deep::deepest(asked, holds);
     let thin = usize::from(walls[1] < walls[0]);
-    let held = |built| WeldNotice::PenetrationHeld { asked, built, part: parts[on.parts[thin]].0.to_owned() };
+    let held = |built| super::deep::held_told(asked, built, parts[on.parts[thin]].0);
     // (as the legs are beside the crossing, from the corner under a bar's widest point)
     let toes = [Vec2::new(0.0, collar.legs[1]), Vec2::new(collar.legs[0], 0.0)];
     let face = if collar.dip() > 0.0 { FilletFace::Concave { depth: collar.dip() } } else { FilletFace::Flat };

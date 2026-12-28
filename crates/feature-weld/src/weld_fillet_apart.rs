@@ -37,8 +37,6 @@
 //! size asked. Along several joints, a corner is wrapped only where the part's corner edge lies square
 //! to both beads (a box's corner, a tab's); a slanted one is left open. Spans are not built here.
 
-use crate::weld_build::{TOUCH, direct, fillet_size, grows, in_halves, thick_beside, throat_per_leg};
-use crate::weld_fillet::{FilletFace, FilletNotice as CrownNotice, FilletSize, crown_told};
 use cad_geom::plate_layout::seg_distance;
 use solidcraft_kernel::api::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 use solidcraft_kernel::bead::End;
@@ -48,8 +46,10 @@ use solidcraft_kernel::{
 };
 
 use crate::weld::WeldSettings;
-use crate::weld_build::{GAP_SLACK, plate_edge};
-use crate::weld_float::{FloatRefusal, FloatSection, float_weld_ended};
+use crate::weld_build::plate_edge;
+use crate::weld_build::{GAP_SLACK, TOUCH, direct, fillet_size, grows, in_halves, thick_beside, throat_per_leg};
+use crate::weld_fillet::{FilletFace, FilletNotice as CrownNotice, FilletSize, crown_told};
+use crate::weld_float::{FloatRefusal, FloatRun, FloatSection};
 use crate::weld_groove::{ALLOWANCE, MARK_HEIGHT};
 use crate::weld_joints::{FoundJoint, JointKind, PartFace};
 use crate::weld_tolerance::{Band, Deviation, Family, Joint, Level, Sizes};
@@ -525,16 +525,6 @@ fn root_line(joint: &FoundJoint, [n, m]: [[f64; 3]; 2], zone: f64) -> Result<([[
     Ok(([0, 1].map(|i| affine::parallelogram_point(joint.path[i], up, o, -joint.gap[i] / rise, 0.0)), rise))
 }
 
-/// The line the bead of `joint` between `parts` runs along: where its faces' planes meet. The lines of two
-/// sides of a part meet at its corner, which the joints' own edges need not (a tab clear of its slot).
-///
-/// # Errors
-/// [`FilletRefusal::Invalid`] for a joint [`fillet_weld_between`] takes no bead on.
-pub(crate) fn root_of(parts: [&Body; 2], joint: &FoundJoint) -> Result<[[f64; 3]; 2]> {
-    let zone = profiles::zone_tolerance().map_err(|e| KernelError::Failed(format!("zone tolerance: {e}")))?;
-    Ok(root_line(joint, joint_normals(parts, joint)?, zone)?.0)
-}
-
 /// The root gap's and the overlap's bands `settings`' standard gives `joint` at `level` for
 /// `legs`, read at the thinner of its parts there (the zone tolerance where it gives none).
 fn bands(
@@ -803,8 +793,8 @@ fn bead(
         // the same section along the same line, its ends shaped as a floating fillet's
         let section = FloatSection::Fillet { legs: size, angle, flip_side: away < 0.0, flip_up: false };
         let path = [PathSeg::Line { a: Vec3::from(c[0]), b: Vec3::from(c[1]) }];
-        let made = float_weld_ended(&path, n, &section, options, ends).map_err(shape_refused)?;
-        made.welds.into_iter().next().ok_or(FilletRefusal::Invalid("a joint of no length"))?
+        let (welds, _) = FloatRun::of(&path, n, &section, &region, ends).and_then(|run| run.weld(&region)).map_err(shape_refused)?;
+        welds.into_iter().next().ok_or(FilletRefusal::Invalid("a joint of no length"))?
     };
     for (part, end) in base_ends.iter().map(|e| (0, e)).chain(web_ends.iter().map(|e| (1, e))) {
         body = half_space(&body, end, true)?.0.ok_or(FilletRefusal::LegPastFace { part, legs: size[part], fits: None })?;

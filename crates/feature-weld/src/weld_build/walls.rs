@@ -88,11 +88,6 @@ pub(super) fn around(s: &WeldSettings, parts: &[(&str, &Body)], curved: bool) ->
     Some(Ok((built, None)))
 }
 
-/// Whether the fillet `s`, its runs picked one by one, turns at a corner where the walls stand apart ([`around`]).
-pub(super) fn turns_corners(s: &WeldSettings, parts: &[(&str, &Body)]) -> bool {
-    !s.all_around && closed(s, parts).is_some()
-}
-
 /// Whether the weld `s`, all around, goes round walls that close a box.
 pub(super) fn goes_round(s: &WeldSettings, parts: &[(&str, &Body)]) -> bool {
     closed(s, parts).is_some()

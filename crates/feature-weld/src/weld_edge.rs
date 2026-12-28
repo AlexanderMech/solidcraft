@@ -1111,7 +1111,7 @@ fn edge_weld_laid(
     let mut far = 1.0;
     for p in plates {
         let b = p.body.exact_bounds()?;
-        far += (b.max.x - b.min.x) + (b.max.y - b.min.y) + (b.max.z - b.min.z);
+        far += cad_geom::space_points::sides(b.min, b.max);
     }
     let left = |t: [f64; 3]| affine::apply_point(&quarter, t);
 

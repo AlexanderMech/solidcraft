@@ -19,6 +19,51 @@ const READ: u32 = 64;
 /// bead is whole to a millionth of its legs by then, and so short a piece is not sewn.
 const HAIR: f64 = 0.2 * KERF;
 
+/// Whether `ends` are tapered or rounded, either of them.
+pub(super) fn asked(ends: &[End; 2]) -> bool {
+    *ends != [End::Square; 2]
+}
+
+/// The lengths `spans` (each its course among `paths` and its two ends along it, shaped as its place in
+/// `ends`) that the curved builder shapes: their beads and how long they are in all. They are taken out of
+/// `spans` and `ends`; what is left, all of them for a weld that is not that builder's, is cut from the
+/// whole bead. `notices`: what the whole bead's builder told.
+pub(super) fn laid(
+    s: &WeldSettings,
+    parts: &[(&str, &Body)],
+    (task, curved): (&WeldTask, bool),
+    notices: &[WeldNotice],
+    paths: &[Path],
+    spans: &mut Vec<(usize, [f64; 2])>,
+    ends: &mut Vec<[End; 2]>,
+) -> (Vec<Body>, f64) {
+    let none = (Vec::new(), 0.0);
+    // (a bead drawn in passes is not one bead: its lengths are cut)
+    if !ends.iter().any(asked) || (fillet_in_passes(s) && !notices.contains(&WeldNotice::PassesNotShown)) {
+        return none;
+    }
+    let Some(lengths) = Lengths::of(&whole_of(s), parts, task, curved) else { return none };
+    let curves: Vec<Option<EdgeCurve>> = lengths.curves();
+    let (mut beads, mut long) = none;
+    let mut left = Vec::new();
+    for (span, ends) in std::mem::take(spans).into_iter().zip(std::mem::take(ends)) {
+        let (k, [from, to]) = span;
+        let made = paths.get(k).filter(|path| asked(&ends) && to - from < path.length() - 1e-6).and_then(|path| {
+            let run = covered(&lengths, &curves, path, [from, to], ends)?;
+            lengths.bead(parts, &run, task)
+        });
+        match made {
+            Some(made) => {
+                beads.extend(made);
+                long += to - from;
+            }
+            None => left.push((span, ends)),
+        }
+    }
+    (*spans, *ends) = left.into_iter().unzip();
+    (beads, long)
+}
+
 /// A root read along a course: its parameter, rising, at points along it, each with how far along the
 /// course that is (over a closed course's start it counts on).
 type Read = Vec<(f64, f64)>;
@@ -90,6 +135,10 @@ impl Stretch<'_> {
         parameter(path, self.curve, &self.read, s - self.by)
     }
 
+    /// Whether the root's parameter rises along the course.
+    fn rises(&self) -> bool {
+        self.read.first().zip(self.read.last()).is_some_and(|(a, b)| b.1 > a.1)
+    }
 }
 
 /// The stretches of the roots `curves` under the length `span` of `path`, in order; `None` where they do not

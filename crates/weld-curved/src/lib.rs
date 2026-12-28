@@ -237,7 +237,7 @@ impl Cover {
 
     /// The part with its hollow closed, or why it could not be closed: closed once for every
     /// weld and joint of the model ([`SKINS`]).
-    fn skin(&self) -> &Result<Body, String> {
+    pub fn skin(&self) -> &Result<Body, String> {
         self.skin.get_or_init(|| {
             let kept = SKINS.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some((_, skin)) = kept.iter().find(|(part, _)| part.same_shape(&self.body)) {

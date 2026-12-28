@@ -9,7 +9,7 @@
 
 use solidcraft_kernel::{Body, EdgeCurveKind, affine};
 
-use super::{BuiltWeld, FoundJoint, JointKind, Picked, Result, TOUCH, WeldNotice, caps, edge_not_picked, faces_of, in_line, not_picked};
+use super::{BuiltWeld, FoundJoint, JointKind, Picked, Result, TOUCH, WeldNotice, caps, faces_of, in_line};
 use crate::weld::{WeldPick, WeldSettings};
 use crate::weld_build::{
     arr, find_joints, joints_between, lengths, let_in, mitre, mitre_picked, openings, picked, run_length, slot_of, slots, to_segment, touching_mitre,
@@ -57,11 +57,6 @@ impl Row {
         self.mitre && self.own.len() + self.past.len() > 1
     }
 
-    /// What the user is told of the pieces nobody picked.
-    pub(crate) fn told(&self) -> Option<WeldNotice> {
-        let bare: Vec<[[f64; 3]; 2]> = self.past.iter().map(|past| past.run).collect();
-        if self.mitre { edge_not_picked(&bare) } else { not_picked(&bare) }
-    }
 }
 
 /// The edge weld `s`, laid in lengths, with the pieces of its joints past a notch picked too, for the build alone; `None`
@@ -97,7 +92,7 @@ pub(crate) fn row(s: &WeldSettings, parts: &[(&str, &Body)]) -> Option<Row> {
 /// are picked too.
 pub(crate) fn pieces_too(s: &WeldSettings, parts: &[(&str, &Body)], mut built: BuiltWeld) -> Result<BuiltWeld> {
     for (cuts, inside) in row(s, parts).map_or(Vec::new(), |row| row.also) {
-        let more = mitre::sides(s, parts, cuts, inside, &[])?;
+        let more = mitre::with_root(s, parts, cuts, inside != (s.side == "other"), mitre::sides(s, parts, cuts, inside, &[])?);
         built.bodies.extend(more.bodies);
         for notice in more.notices {
             // (the run of the first is the weld's, as with that one picked alone)

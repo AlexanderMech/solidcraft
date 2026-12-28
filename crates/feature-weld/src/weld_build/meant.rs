@@ -12,14 +12,12 @@ use solidcraft_kernel::{Body, FaceSurface, face_surface};
 use super::beside::SAME_WAY;
 use super::edge_stack::{in_line, not_picked, notched};
 use super::{
-    Asking, BuiltWeld, Picked, Result, TOUCH, WeldBuildRefusal, WeldNotice, arr, as_face_picks, distance_within, dot, far_joints, far_pick,
-    fillet_joints, find_joints, joint_faces, lengths, on_face, openings, picked, run_length, side_foot, to_segment, vadd, vscale, vsub,
-    with_far_corner,
+    Asking, BuiltWeld, Picked, Result, TOUCH, WeldBuildRefusal, WeldNotice, arr, as_face_picks, distance_within, dot, far_pick, fillet_joints,
+    find_joints, joint_faces, lengths, on_face, openings, picked, run_length, side_foot, to_segment, vadd, vscale, vsub,
 };
 use crate::weld::{WeldPick, WeldSettings};
 use crate::weld_fillet::FilletPick;
 use crate::weld_joints::{DEFAULT_REACH_MM, FoundJoint, JointKind};
-use super::heels::face_picks;
 
 /// The fillet `s` with the bends between two walls picked ([`bends_between`]) picked by their foot edges;
 /// `None` where it has none.
@@ -262,23 +260,6 @@ pub(super) fn row_past_notch(
     }
 }
 
-pub(super) fn behind_notch(
-    s: &WeldSettings,
-    parts: &[(&str, &Body)],
-    build: impl Fn(&WeldSettings) -> Result<(BuiltWeld, Option<WeldPick>)>,
-) -> Option<Result<(BuiltWeld, Option<WeldPick>)>> {
-    if !in_lengths(s) || !one_row_asked(s) {
-        return None;
-    }
-    let picks = fillet_joints(&picked(s, "line", parts).ok()?, parts).0;
-    let mut joints = far_joints(&with_far_corner(picks, parts), parts)?;
-    let on = run_on(&faces_named(joints.iter().copied(), parts), parts).filter(|on| !on.more.is_empty())?;
-    joints.extend(fillet_joints(&on.more.iter().map(|past| past.foot(parts)).collect::<Vec<Picked>>(), parts).0);
-    let mut run = WeldSettings { both_sides: false, side: "arrow".to_owned(), ..s.clone() };
-    run.picks.insert("line".to_owned(), face_picks(&joints, parts)?);
-    laid_as_one(build(&run), &on)
-}
-
 /// The joints a fillet's lengths run along where a notch cuts one of them ([`run_on`]).
 struct RunOn {
     /// The pieces past a notch that nobody picked.
@@ -456,16 +437,3 @@ pub(super) fn covered([a, b]: [[f64; 3]; 2], beads: &[Body]) -> bool {
     })
 }
 
-fn laid_as_one(built: Result<(BuiltWeld, Option<WeldPick>)>, on: &RunOn) -> Option<Result<(BuiltWeld, Option<WeldPick>)>> {
-    // (laid anew on each piece its paths are that much shorter together)
-    let path = |notices: &[WeldNotice]| notices.iter().find_map(|n| if let WeldNotice::PathLength { length } = n { Some(*length) } else { None });
-    let one_row = |built: &BuiltWeld| {
-        path(&built.notices).zip(path(&on.told)).is_some_and(|(laid, whole)| laid > whole - 0.5 * on.open)
-            && !built.notices.iter().any(|n| matches!(n, WeldNotice::SpansNotShown | WeldNotice::ExtentNotShown))
-    };
-    match built {
-        Ok((built, start)) if one_row(&built) => Some(Ok((built, start))),
-        Err(WeldBuildRefusal::Fillet(why)) if openings::over_opening(&why) => Some(Err(WeldBuildRefusal::Fillet(why))),
-        _ => None,
-    }
-}

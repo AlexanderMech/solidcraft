@@ -13,7 +13,7 @@ use solidcraft_geom::Vec3Geom as _;
 use solidcraft_kernel::api::Vec3;
 use solidcraft_kernel::bead::{self, End};
 use solidcraft_kernel::{Body, EdgeCurveKind, FaceSurface, KernelError, face_surface, map_on_threads};
-use solidcraft_weld_curved::{Corner, Cover, Ends, Finish, HOLLOW_LEFT, Joint, Refusal, Sewn, Size, corner, fillet_sewn_ended, slack};
+use solidcraft_weld_curved::{Bead, Corner, Cover, Ends, Finish, HOLLOW_LEFT, Joint, Refusal, Sewn, Size, corner, fillet_sewn_ended, slack};
 
 use super::clear::Under;
 use super::contact::{JointRun, ModelSnapshot, WeldTask, contact_edges, joint_runs, lost_picks, snapshot};
@@ -668,6 +668,26 @@ fn sew_roots(
     Ok(roots.into_iter().map(|(_, r)| r).collect())
 }
 
+/// `sewn`, a bead along `root`, cut off at the other parts, and which of the parts (`covers`) nothing of it
+/// lies in: apart from it by their boxes, cut out of it, or proved clear of it but for a dip of `dip`; every
+/// other part is left to `out_of_parts`.
+fn cut_off(root: &Root, sewn: &Sewn, covers: &[Cover], under: &[Option<Under>], dip: f64) -> (Bead, Vec<bool>) {
+    let bead = sewn.trimmed(&others(root, covers));
+    let mut place = 0;
+    let clear = covers
+        .iter()
+        .enumerate()
+        .map(|(k, cover)| {
+            let (at, other) = (place, cuts(root, k, cover.body.is_mesh()));
+            place += usize::from(other);
+            bead.bodies.iter().all(|b| !super::boxes_cross(b, &cover.body))
+                || (other && bead.cut.contains(&at))
+                || sewn.cells().zip(under.get(k).and_then(Option::as_ref)).is_some_and(|(cells, under)| under.clear_of(cells, dip))
+        })
+        .collect();
+    (bead, clear)
+}
+
 /// The weld of `joint`: every root's bead cut off at the other parts, and what was left out.
 pub(super) fn build(s: &WeldSettings, parts: &[(&str, &Body)], joint: &Arc<JointRead>, task: Option<&WeldTask>) -> Result<BuiltWeld> {
     let joint = sewn(s, parts, joint, task)?;
@@ -682,26 +702,9 @@ pub(super) fn build(s: &WeldSettings, parts: &[(&str, &Body)], joint: &Arc<Joint
         if stopped(task) {
             return None;
         }
-        let covers = &joint.joint.covers;
-        let bead = sewn.trimmed(&others(root, covers));
-        // which parts nothing of it lies in: apart from it by their boxes, cut out of it, or proved
-        // clear of it; every other part is left to `out_of_parts`
-        let mut place = 0;
-        let clear: Option<Vec<bool>> = covers
-            .iter()
-            .enumerate()
-            .map(|(k, cover)| {
-                let (at, other) = (place, cuts(root, k, cover.body.is_mesh()));
-                place += usize::from(other);
-                let clear = bead.bodies.iter().all(|b| !super::boxes_cross(b, &cover.body))
-                    || (other && bead.cut.contains(&at))
-                    || sewn.cells().zip(under.get(k)?.as_ref()).is_some_and(|(cells, under)| under.clear_of(cells, slack));
-                Some(clear)
-            })
-            .collect();
         // (The kernel's check of each bead is not made here: on Test_Frame's upper joint it was 4
         // to 11 s of work beside 14 to 19 s of cuts, only to name beads that are shown anyway.)
-        Some((bead, clear?))
+        Some(cut_off(root, sewn, &joint.joint.covers, &under, slack))
     });
     if std::env::var_os("PG_FRAME_TRACE").is_some() {
         let all = started.elapsed().as_secs_f64();

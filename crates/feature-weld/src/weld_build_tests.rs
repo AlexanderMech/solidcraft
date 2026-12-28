@@ -2801,6 +2801,138 @@ fn told_short(built: &super::BuiltWeld) -> bool {
     built.notices.iter().any(|n| matches!(n, WeldNotice::Curved(why) if why.contains("stops short")))
 }
 
+/// W133: the channel below with its web leaning away. From 55 to 75 of the path round its outside, 65.27 + 100 + 65.27 from
+/// either flange's tip, is the last 10.27 of a flange, the corner and 9.73 of the web: metal round one corner only. With the
+/// web's and flanges' inside picked too, both corners outside have their metal all the same, and the inside its beads.
+#[test]
+fn lengths_and_inside_picks_keep_a_channel_s_web_corners_w929c() {
+    use solidcraft_kernel::api::{Loop2, Plane, Region2, Vec2, Vec3};
+    let (c, sine) = (0.766_044_443_118_978, 0.642_787_609_686_539_3);
+    let plate = block([-10.0, -40.0, -80.0], [0.0, 90.0, 80.0]);
+    let half = [[0.0, 50.0], [50.0, 50.0], [50.0, 42.0], [6.0, 42.0]];
+    let ring: Vec<Vec2> = half.iter().map(|&[x, y]| Vec2::new(x, -y)).chain(half.iter().rev().map(|&[x, y]| Vec2::new(x, y))).collect();
+    let square = Plane { origin: Vec3::new(0.0, 0.0, 0.0), x: Vec3::new(-sine, c, 0.0), y: Vec3::new(0.0, 0.0, 1.0) };
+    let region = Region2 { outer: Loop2::polygon(&ring), holes: Vec::new() };
+    let bar = solidcraft_kernel::extrude_planar_regions(&square, &[region], -60.0, 300.0).unwrap();
+    let channel = solidcraft_kernel::boolean(&bar, &block([-200.0, -200.0, -100.0], [0.0, 200.0, 100.0]), BoolOp::Cut).unwrap().unwrap();
+    let parts = [("channel", &channel), ("plate", &plate)];
+    let pick = |q: [f64; 3]| edge_pick("channel", channel.nearest_edge(q.into(), 1e-3).unwrap().unwrap().0, q);
+    let outside = [[0.0, 0.0, 0.0], [0.0, 32.0, 50.0], [0.0, 32.0, -50.0]].map(pick);
+    let corners = [[0.5, -0.5, 50.5], [0.5, -0.5, -50.5]];
+
+    let part = saved("fillet", &[("a", 3.0)], vec![("line", outside.to_vec())], |s| (s.face, s.extent) = ("flat".into(), Some([55.0, 20.0])));
+    let got = build_weld(&part, &parts).unwrap_or_else(|e| panic!("From/To: {e}"));
+    let at = corners.map(|p| holds(&got, p));
+    assert!(at[0] != at[1], "round one corner: {at:?}, {:?}", got.notices);
+    for bare in [[0.5, -0.5, 0.0], [0.5, 32.0, 50.5], [0.5, 32.0, -50.5]] {
+        assert!(!holds(&got, bare), "metal at {bare:?}: {:?}", got.notices);
+    }
+
+    // (the web's inner face stands at y 6 / cos 40 = 7.83 on the plate)
+    let inside = [[0.0, 6.0 / c, 0.0], [0.0, 32.0, 42.0], [0.0, 32.0, -42.0]].map(pick);
+    let all = saved("fillet", &[("a", 3.0)], vec![("line", [outside, inside].concat())], |s| s.face = "flat".into());
+    let got = build_weld(&all, &parts).unwrap_or_else(|e| panic!("inside too: {e}"));
+    for p in corners.into_iter().chain([[0.3, 8.6, 0.0], [0.5, 32.0, 41.5], [0.5, 32.0, -41.5], [0.5, 32.0, 50.5]]) {
+        assert!(holds(&got, p), "no metal at {p:?}: {:?}", got.notices);
+    }
+}
+
+/// H119 (w929c): the channel above, its web leaning away, with blended toes of 2: one bead with metal round both corners of the web.
+/// Beside a flange its toe lies a3's leg of 3√2 and those 2 out, 50 + 4.2426 + 2 = 56.2426 from the middle. From 55 to 75 of its
+/// path there is metal round one corner only, as with plain toes.
+#[test]
+fn blended_toes_on_a_channel_s_slanted_end_wrap_its_web_corners_w979zs() {
+    use solidcraft_kernel::api::{Loop2, Plane, Region2, Vec2, Vec3};
+    let (c, sine) = (0.766_044_443_118_978, 0.642_787_609_686_539_3);
+    let plate = block([-10.0, -40.0, -80.0], [0.0, 90.0, 80.0]);
+    let half = [[0.0, 50.0], [50.0, 50.0], [50.0, 42.0], [6.0, 42.0]];
+    let ring: Vec<Vec2> = half.iter().map(|&[x, y]| Vec2::new(x, -y)).chain(half.iter().rev().map(|&[x, y]| Vec2::new(x, y))).collect();
+    let square = Plane { origin: Vec3::new(0.0, 0.0, 0.0), x: Vec3::new(-sine, c, 0.0), y: Vec3::new(0.0, 0.0, 1.0) };
+    let region = Region2 { outer: Loop2::polygon(&ring), holes: Vec::new() };
+    let bar = solidcraft_kernel::extrude_planar_regions(&square, &[region], -60.0, 300.0).unwrap();
+    let channel = solidcraft_kernel::boolean(&bar, &block([-200.0, -200.0, -100.0], [0.0, 200.0, 100.0]), BoolOp::Cut).unwrap().unwrap();
+    let picks = [[0.0, 0.0, 0.0], [0.0, 32.0, 50.0], [0.0, 32.0, -50.0]]
+        .map(|q: [f64; 3]| edge_pick("channel", channel.nearest_edge(q.into(), 1e-3).unwrap().unwrap().0, q));
+    let laid = |extent: Option<[f64; 2]>| {
+        let s = saved("fillet", &[("a", 3.0)], vec![("line", picks.to_vec())], |s| {
+            (s.face, s.blend_toes, s.overlap, s.extent) = ("flat".into(), true, Some(2.0), extent);
+        });
+        build_weld(&s, &[("channel", &channel), ("plate", &plate)]).unwrap_or_else(|e| panic!("{extent:?}: {e}"))
+    };
+    let corners = [[0.5, -0.5, 50.5], [0.5, -0.5, -50.5]];
+    let whole = laid(None);
+    assert!(whole.bodies.len() == 1 && corners.iter().all(|&p| holds(&whole, p)), "{:?}", whole.notices);
+    let top = whole.bodies[0].exact_bounds().unwrap().max.z;
+    assert!((top - 56.2426).abs() < 0.01, "{top}");
+    let part = laid(Some([55.0, 20.0]));
+    let at = corners.map(|p| holds(&part, p));
+    assert!(at[0] != at[1] && !holds(&part, [0.5, -0.5, 0.0]), "round one corner: {at:?}, {:?}", part.notices);
+}
+
+/// H126 (w929c): the channel above, a3 and s 4: metal round both corners of the web, and behind the root up to 1 mm past it in line
+/// with the throat, at a flange and at the web's middle, whose throat lies 65 degrees off the web and the plate. From 55 to 75 of
+/// its path there is metal round one corner only, with its root 5 mm along the web from it.
+#[test]
+fn penetration_on_a_channel_s_slanted_end_keeps_its_web_corners_w979zv() {
+    use solidcraft_kernel::api::{Loop2, Plane, Region2, Vec2, Vec3};
+    let (c, sine) = (0.766_044_443_118_978, 0.642_787_609_686_539_3);
+    let plate = block([-10.0, -40.0, -80.0], [0.0, 90.0, 80.0]);
+    let half = [[0.0, 50.0], [50.0, 50.0], [50.0, 42.0], [6.0, 42.0]];
+    let ring: Vec<Vec2> = half.iter().map(|&[x, y]| Vec2::new(x, -y)).chain(half.iter().rev().map(|&[x, y]| Vec2::new(x, y))).collect();
+    let square = Plane { origin: Vec3::new(0.0, 0.0, 0.0), x: Vec3::new(-sine, c, 0.0), y: Vec3::new(0.0, 0.0, 1.0) };
+    let region = Region2 { outer: Loop2::polygon(&ring), holes: Vec::new() };
+    let bar = solidcraft_kernel::extrude_planar_regions(&square, &[region], -60.0, 300.0).unwrap();
+    let channel = solidcraft_kernel::boolean(&bar, &block([-200.0, -200.0, -100.0], [0.0, 200.0, 100.0]), BoolOp::Cut).unwrap().unwrap();
+    let picks = [[0.0, 0.0, 0.0], [0.0, 32.0, 50.0], [0.0, 32.0, -50.0]]
+        .map(|q: [f64; 3]| edge_pick("channel", channel.nearest_edge(q.into(), 1e-3).unwrap().unwrap().0, q));
+    let laid = |extent: Option<[f64; 2]>| {
+        let s = saved("fillet", &[("a", 3.0), ("s", 4.0)], vec![("line", picks.to_vec())], |s| (s.face, s.extent) = ("flat".into(), extent));
+        build_weld(&s, &[("channel", &channel), ("plate", &plate)]).unwrap_or_else(|e| panic!("{extent:?}: {e}"))
+    };
+    let corners = [[0.5, -0.5, 50.5], [0.5, -0.5, -50.5]];
+    // (`by` behind the root: at a flange 45 degrees in, at the web along (cos 25, -sin 25) of the throat)
+    let flange = |by: f64| [-by * std::f64::consts::FRAC_1_SQRT_2, 32.0, 50.0 - by * std::f64::consts::FRAC_1_SQRT_2];
+    let web = |by: f64, z: f64| [-0.9063 * by, 0.4226 * by, z];
+    let whole = laid(None);
+    assert!(whole.bodies.len() == 1 && corners.iter().all(|&p| holds(&whole, p)), "{:?}", whole.notices);
+    assert!(holds(&whole, flange(0.8)) && !holds(&whole, flange(1.2)), "a flange's root: {:?}", whole.notices);
+    assert!(holds(&whole, web(0.8, 0.0)) && !holds(&whole, web(1.2, 0.0)), "the web's root: {:?}", whole.notices);
+    let part = laid(Some([55.0, 20.0]));
+    let at = corners.map(|p| holds(&part, p));
+    let root = [45.0, -45.0].map(|z| holds(&part, web(0.8, z)));
+    assert!(at[0] != at[1] && at == root && !holds(&part, web(0.8, 0.0)), "round one corner: {at:?}, {root:?}, {:?}", part.notices);
+}
+
+/// H119 (w929c): the channel above, a3, with shaped ends: one bead with metal round both corners of the web, shaped at the flanges' tips
+/// alone. A ramp of 45 degrees there takes the sum of 9 - d^2 over d from 0 to 3 = 18 mm3 off each, a ball of 3√2 7.484.
+#[test]
+fn shaped_ends_on_a_channel_s_slanted_end_leave_its_web_corners_w979zt() {
+    use solidcraft_kernel::api::{Loop2, Plane, Region2, Vec2, Vec3};
+    let (c, sine) = (0.766_044_443_118_978, 0.642_787_609_686_539_3);
+    let plate = block([-10.0, -40.0, -80.0], [0.0, 90.0, 80.0]);
+    let half = [[0.0, 50.0], [50.0, 50.0], [50.0, 42.0], [6.0, 42.0]];
+    let ring: Vec<Vec2> = half.iter().map(|&[x, y]| Vec2::new(x, -y)).chain(half.iter().rev().map(|&[x, y]| Vec2::new(x, y))).collect();
+    let square = Plane { origin: Vec3::new(0.0, 0.0, 0.0), x: Vec3::new(-sine, c, 0.0), y: Vec3::new(0.0, 0.0, 1.0) };
+    let region = Region2 { outer: Loop2::polygon(&ring), holes: Vec::new() };
+    let bar = solidcraft_kernel::extrude_planar_regions(&square, &[region], -60.0, 300.0).unwrap();
+    let channel = solidcraft_kernel::boolean(&bar, &block([-200.0, -200.0, -100.0], [0.0, 200.0, 100.0]), BoolOp::Cut).unwrap().unwrap();
+    let picks = [[0.0, 0.0, 0.0], [0.0, 32.0, 50.0], [0.0, 32.0, -50.0]]
+        .map(|q: [f64; 3]| edge_pick("channel", channel.nearest_edge(q.into(), 1e-3).unwrap().unwrap().0, q));
+    let volume = |ends: &str| {
+        let s = saved("fillet", &[("a", 3.0)], vec![("line", picks.to_vec())], |s| (s.face, s.ends) = ("flat".into(), ends.into()));
+        let got = build_weld(&s, &[("channel", &channel), ("plate", &plate)]).unwrap_or_else(|e| panic!("{ends}: {e}"));
+        let corners = [[0.5, -0.5, 50.5], [0.5, -0.5, -50.5]].iter().all(|&p| holds(&got, p));
+        assert!(got.bodies.len() == 1 && corners, "{ends}: {} beads, {:?}", got.bodies.len(), got.notices);
+        assert_eq!(holds(&got, [2.0, 65.1, 51.5]), ends == "square", "{ends}: the flange's tip");
+        volume_of(&got.bodies)
+    };
+    let whole = volume("square");
+    for (ends, less) in [("tapered", 36.0), ("rounded", 14.968)] {
+        let off = whole - volume(ends);
+        assert!((off - less).abs() < 0.1, "{ends}: {off}");
+    }
+}
+
 /// #24180 W133: the channel as one section, leaning 40 degrees either way: one bead round both of the
 /// web's corners, with no bare length beside the web, in neither part. Where the flanges' tips lean
 /// away it stops with them, and says so. The volumes by hand: the web's wedge along 100 mm (19.30 mm2
@@ -8154,28 +8286,135 @@ fn lengths_of_a_straight_fillet_are_prisms_with_every_face_w202() {
     }
 }
 
-/// W202: a length is made as a prism only where its legs are proved on their faces: a notch 2 wide
-/// in the base's edge that comes to 3 mm from the web (legs 5) stops the length over it, and not the
-/// one beside it. Sampled at its ends and its middle, the length over it would pass.
+/// B11-8: lengths round a rod are pieces of its whole ring's bead, not beads of the kernel's (2 to 14 s
+/// for four). 4 lengths of 20 at 45 round a rod of radius 30, legs 5: the triangle of 12.5 mm² has its
+/// middle 30 + 5/3 from the axis, and a length turns 20/30 rad, so the four are 12.5 · 31.667 ·
+/// 0.66667 · 4 = 1055.556 mm³. Each starts and ends where the weld says it does.
 #[test]
-fn a_length_over_a_notch_under_its_toe_is_left_to_the_kernel_w202() {
-    let [web, base] = web_on_base(false);
-    let notch = block([-31.0, -13.0, -1.0], [-7.0, -11.0, 9.0]);
-    let base = solidcraft_kernel::boolean(&base, &notch, BoolOp::Cut).unwrap().unwrap();
-    let on = [(0, face_at(&web, [1.0, 0.0, 0.0], [-4.0, 0.0, 20.0])), (1, face_at(&base, UP, [-15.0, 0.0, 8.0]))];
-    let made = |from: f64, to: f64| {
-        let line = [[-4.0, from, 8.0], [-4.0, to, 8.0]];
-        super::direct::straight_lengths(
-            &[&web, &base],
-            on,
-            crate::weld_fillet::FilletSize::Legs([5.0; 2]),
-            crate::weld_fillet::FilletFace::Flat,
-            &[line],
-        )
+fn lengths_round_a_rod_are_pieces_of_its_ring_w335() {
+    let rod = solidcraft_kernel::cylinder([0.0, 0.0, 8.0].into(), UP.into(), 30.0, 40.0).unwrap();
+    let plate = block([-75.0, -75.0, 0.0], [75.0, 75.0, 8.0]);
+    let side = rod.face_hits_by_ray([60.0, 0.0, 20.0], [-1.0, 0.0, 0.0]).unwrap()[0];
+    let top = [50.0, 0.0, 8.0];
+    let line = vec![face("rod", side.face, side.point), face("plate", face_at(&plate, UP, top), top)];
+    let s = saved("fillet", &[("z", 5.0)], vec![("line", line)], |s| {
+        (s.face, s.spans) = ("flat".into(), Some(WeldSpans { count: 4, length_mm: 20.0, pitch_mm: 45.0 }));
+    });
+    let got = build_weld(&s, &[("rod", &rod), ("plate", &plate)]).unwrap_or_else(|e| panic!("{e}"));
+    let volume: f64 = got.bodies.iter().map(|b| b.volume_at(1e-9).unwrap()).sum();
+    assert!((volume - 1055.556).abs() < 1e-2, "{volume}");
+    let row = got.notices.iter().find_map(|n| if let WeldNotice::Sections { sections, .. } = n { Some(sections.clone()) } else { None }).unwrap();
+    assert_eq!(row.len(), 4, "{row:?}");
+    // 1 out from the rod and 1 up, a hundredth of a radian inside each length's ends and past them
+    let held = |angle: f64| {
+        let p = [31.0 * angle.det_cos(), 31.0 * angle.det_sin(), 9.0];
+        got.bodies.iter().any(|b| matches!(b.classify_point(p.into()), Ok(solidcraft_kernel::PointClass::Inside)))
     };
-    assert!(made(-19.0, -9.0).is_none(), "over the notch");
-    let beside = made(0.0, 10.0).unwrap().volume_at(1e-9).unwrap();
-    assert!((beside - 125.0).abs() < 1e-6, "{beside}");
+    for l in &row {
+        let [a, b] = l.ends.map(|p| p[1].det_atan2(p[0]));
+        let way = 0.01 * (b - a).det_sin().signum();
+        assert_eq!([a + way, b - way, a - way, b + way].map(held), [true, true, false, false], "length {}", l.number);
+    }
+}
+
+/// B11-8: the pieces themselves: two spans that touch over the path's start are one piece of 0.15 of
+/// the ring, 12.5 · 31.667 · 0.15 · 2 pi = 373.06 mm³, with three faces and two ends, whichever way the
+/// path runs. A hole under the toe, 2 off the rod and between the eight places the ring is looked at, changes
+/// nothing (W586): a tenth of the ring, 248.71 mm³; one through the joint leaves the lengths to the kernel.
+#[test]
+fn lengths_over_a_ring_s_start_are_one_piece_w335() {
+    let rod = solidcraft_kernel::cylinder([0.0, 0.0, 8.0].into(), UP.into(), 30.0, 40.0).unwrap();
+    let plate = block([-75.0, -75.0, 0.0], [75.0, 75.0, 8.0]);
+    let wall = rod.face_hits_by_ray([60.0, 0.0, 20.0], [-1.0, 0.0, 0.0]).unwrap()[0].face;
+    let made = |plate: &Body, way: f64, spans: &[[f64; 2]]| {
+        let points: Vec<[f64; 3]> =
+            (0..=64).map(|k| way * TAU * f64::from(k) / 64.0).map(|a| [30.0 * a.det_cos(), 30.0 * a.det_sin(), 8.0]).collect();
+        let (legs, flat) = (crate::weld_fillet::FilletSize::Legs([5.0; 2]), crate::weld_fillet::FilletFace::Flat);
+        super::direct::ring_lengths(&[&rod, plate], [(0, wall), (1, face_at(plate, UP, [50.0, 0.0, 8.0]))], legs, flat, &points, spans)
+    };
+    for way in [1.0, -1.0] {
+        let over = made(&plate, way, &[[0.0, 0.1], [0.95, 1.0]]).unwrap();
+        assert_eq!((over.lumps().unwrap().len(), over.face_count()), (1, 5), "way {way}");
+        let volume = over.volume_at(1e-9).unwrap();
+        assert!((volume - 373.06).abs() < 1e-2, "way {way}: {volume}");
+        // (from 18 degrees before the start to 36 past it)
+        let holds = |degrees: f64| {
+            let a = way * degrees.to_radians();
+            let p = [31.0 * a.det_cos(), 31.0 * a.det_sin(), 9.0];
+            matches!(over.classify_point(p.into()), Ok(solidcraft_kernel::PointClass::Inside))
+        };
+        assert_eq!([-19.0, -17.0, 0.0, 35.0, 37.0].map(holds), [false, true, true, true, false], "way {way}");
+    }
+    let a = 22.5_f64.to_radians();
+    let holed = |far: f64| without(&plate, &bar_of([far * a.det_cos(), far * a.det_sin(), -1.0], UP, 1.0, 10.0));
+    let over = made(&holed(33.0), 1.0, &[[0.0, 0.1]]).unwrap().volume_at(1e-9).unwrap();
+    assert!((over - 248.71).abs() < 1e-2, "over a hole under the toe: {over}");
+    assert!(made(&holed(30.5), 1.0, &[[0.0, 0.1]]).is_none(), "over a hole through the joint");
+}
+
+/// B11-10: a row's notice names the joint it runs past the end of: of two webs, 120 and 30 long, 3
+/// lengths of 10 at 25 (0, 25 and 50) run past the second's end only, where 2 are laid. A From/To alone,
+/// 20 for 20, is no row of lengths: it is told as one, with the 30 mm of the path it runs past.
+#[test]
+fn a_row_past_the_second_web_s_end_names_that_web_w335() {
+    let long = block([-4.0, -60.0, 8.0], [4.0, 60.0, 40.0]);
+    let short = block([26.0, -60.0, 8.0], [34.0, -30.0, 40.0]);
+    let base = block([-30.0, -60.0, 0.0], [60.0, 60.0, 8.0]);
+    let x = [1.0, 0.0, 0.0];
+    let (w1, w2, b1, b2) = ([4.0, 0.0, 20.0], [26.0, -45.0, 20.0], [10.0, 0.0, 8.0], [20.0, -45.0, 8.0]);
+    let top = face_at(&base, UP, b1);
+    let line = vec![face("long", face_at(&long, x, w1), w1), face("base", top, b1), face("short", face_at(&short, x, w2), w2), face("base", top, b2)];
+    let parts = [("long", &long), ("short", &short), ("base", &base)];
+    let mut s = saved("fillet", &[("z", 5.0)], vec![("line", line)], |s| {
+        (s.face, s.spans) = ("flat".into(), Some(WeldSpans { count: 3, length_mm: 10.0, pitch_mm: 25.0 }));
+    });
+    let told = |s: &WeldSettings| build_weld(s, &parts).unwrap_or_else(|e| panic!("{e}")).notices;
+    let row = told(&s);
+    let past: Vec<_> = row
+        .iter()
+        .filter_map(|n| match n {
+            WeldNotice::Fillet(crate::weld_fillet::FilletNotice::RowPastJoint { joint, length, built, saved }) => {
+                Some((*joint, length.round(), *built, *saved))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(past, [(2, 30.0, 2, 3)], "{row:?}");
+    (s.spans, s.extent) = (None, Some([20.0, 20.0]));
+    let alone = told(&s);
+    let past: Vec<_> = alone.iter().filter(|n| matches!(n, WeldNotice::ExtentPastEnd { length } if (length - 30.0).abs() < 1e-6)).collect();
+    assert_eq!(past.len(), 1, "{alone:?}");
+    assert_eq!(past[0].told().map(|t| t.code), Some("extent_past_end"));
+    assert!(!alone.iter().any(|n| n.to_string().contains("intermittent")), "{alone:?}");
+}
+
+/// W202: a length is made as a prism only where its joint is proved whole: a notch 2 wide in the base's edge
+/// that runs right up to the web stops the length over it, and not the one beside it. Sampled at its ends and
+/// its middle, the length over it would pass. W586: one that comes to 3 mm from the web (legs 5) stops neither:
+/// 12.5 mm2 along 10 mm, 125 mm3 each.
+#[test]
+fn a_length_over_a_notch_through_its_joint_is_left_to_the_kernel_w202() {
+    for (reach, stops) in [(-7.0, false), (-3.0, true)] {
+        let [web, base] = web_on_base(false);
+        let notch = block([-31.0, -13.0, -1.0], [reach, -11.0, 9.0]);
+        let base = solidcraft_kernel::boolean(&base, &notch, BoolOp::Cut).unwrap().unwrap();
+        let on = [(0, face_at(&web, [1.0, 0.0, 0.0], [-4.0, 0.0, 20.0])), (1, face_at(&base, UP, [-15.0, 0.0, 8.0]))];
+        let made = |from: f64, to: f64| {
+            let line = [[-4.0, from, 8.0], [-4.0, to, 8.0]];
+            super::direct::straight_lengths(
+                &[&web, &base],
+                on,
+                crate::weld_fillet::FilletSize::Legs([5.0; 2]),
+                crate::weld_fillet::FilletFace::Flat,
+                &[line],
+            )
+        };
+        let volume = |bead: Option<Body>| bead.map(|bead| bead.volume_at(1e-9).unwrap());
+        let whole = |volume: Option<f64>| volume.is_some_and(|v| (v - 125.0).abs() < 1e-6);
+        let (over, beside) = (volume(made(-19.0, -9.0)), volume(made(0.0, 10.0)));
+        assert!(if stops { over.is_none() } else { whole(over) }, "over the notch to {reach}: {over:?}");
+        assert!(whole(beside), "{beside:?}");
+    }
 }
 
 /// T345: lengths past the joint's end are cut there, with a notice: 3 lengths of 10 at a pitch of
@@ -9241,14 +9480,7 @@ fn a_fillet_s_from_to_covers_its_stretch_from_the_saved_start() {
     let past = build_weld(&settings(-20.0, [30.0, 20.0]), &parts).unwrap_or_else(|e| panic!("{e}"));
     assert!(near2(reach_along(&past.bodies, 1), [10.0, 20.0]), "{:?}", reach_along(&past.bodies, 1));
     assert!(
-        matches!(
-            past.notices.as_slice(),
-            [
-                WeldNotice::Fillet(crate::weld_fillet::FilletNotice::RowPastJoint { built: 1, saved: 1, .. }),
-                WeldNotice::PathLength { .. },
-                WeldNotice::PathRun { .. }
-            ]
-        ),
+        matches!(past.notices.as_slice(), [WeldNotice::ExtentPastEnd { .. }, WeldNotice::PathLength { .. }, WeldNotice::PathRun { .. }]),
         "{:?}",
         past.notices
     );
@@ -11878,6 +12110,19 @@ fn a_from_to_starts_at_the_same_end_whichever_builder_lays_it_w126() {
                 assert!(cut_near(got, want), "{what}: {got:?}, not {want:?}");
             }
         }
+    }
+
+    // a web that runs on past its base at both ends (y -20 to 120 on 0 to 100): 10 mm of the joint, never of the web's edge
+    let (web, base) = (block([-4.0, -20.0, 8.0], [4.0, 120.0, 40.0]), block([-30.0, 0.0, 0.0], [30.0, 100.0, 8.0]));
+    let mut first = None;
+    for blended in [false, true] {
+        let mut s = web_and_base_at(&web, &base, 50.0, WeldSpans { count: 1, length_mm: 10.0, pitch_mm: 20.0 });
+        (s.spans, s.extent) = (None, Some([0.0, 10.0]));
+        (s.blend_toes, s.overlap) = (blended, blended.then_some(2.0));
+        let got = reach_along(&built(&s, &[("web", &web), ("base", &base)]), 1);
+        let want = *first.get_or_insert(got);
+        assert!(cut_near(want, [0.0, 10.0]) || cut_near(want, [90.0, 100.0]), "past the base, blended {blended}: {want:?}");
+        assert!(cut_near(got, want), "past the base, blended {blended}: {got:?}, not {want:?}");
     }
 
     let (web, base) = (block([0.0, -5.0, 10.0], [120.0, 5.0, 60.0]), block([0.0, -40.0, 0.0], [120.0, 40.0, 10.0]));

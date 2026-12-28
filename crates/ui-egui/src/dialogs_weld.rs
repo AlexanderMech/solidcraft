@@ -2238,8 +2238,14 @@ pub(crate) fn built_notices(app: &SolveApp, id: Option<u64>) -> Vec<WeldNotice> 
                 "row_past_joint" => {
                     let [built, saved] = [value("built")?, value("saved")?].map(|v| format!("{v:.0}"));
                     let length = format!("{:.1}", value("length")?);
-                    let text = tr!(app, "ui.weld.notice.row_past_joint", built = &built, saved = &saved, length = &length);
+                    let joint = format!("{:.0}", value("joint")?);
+                    let text = tr!(app, "ui.weld.notice.row_past_joint", built = &built, saved = &saved, joint = &joint, length = &length);
                     Some(WeldNotice { kind: NoticeKind::Info, message: "ui.weld.notice.row_past_joint", text: Some(text), action: None })
+                }
+                "extent_past_end" => {
+                    let length = format!("{:.1}", value("length")?);
+                    let text = tr!(app, "ui.weld.notice.extent_past_end", length = &length);
+                    Some(WeldNotice { kind: NoticeKind::Info, message: "ui.weld.notice.extent_past_end", text: Some(text), action: None })
                 }
                 "around_ends_flush" => {
                     let text = tr!(app, "ui.weld.notice.around_ends_flush").to_owned();

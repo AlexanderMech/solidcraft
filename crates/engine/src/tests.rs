@@ -3661,6 +3661,365 @@ mod weld_tests {
             none_wrong(&wrong);
         }
 
+        /// The folder is in the file too with the bodies named (usages: Welds, Fillet; 2) and with a product per body (those,
+        /// and Plate, Stem and the bead; 5), as with the weld in a component of its own. The bead alone is one plain part.
+        #[test]
+        fn named_bodies_and_products_keep_the_weld_folder_in_step_w961() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("out.step");
+            let mut wrong = Vec::new();
+            for (how, s) in [("no component", joint("fillet").map(|j| j.s)), ("two", in_components(true))] {
+                let mut s = s.unwrap();
+                run(&mut s, "weld.to_bodies", json!({})).unwrap();
+                let all: Vec<String> = s.world_state().unwrap().bodies.iter().map(|b| b.name.clone()).collect();
+                let bead = s.doc.weld_bodies.first().map(|b| b.feature).unwrap();
+                let bead = s.world_state().unwrap().bodies.iter().find(|b| b.feature == bead).map(|b| b.name.clone()).unwrap();
+                for (what, params, usages) in [
+                    ("named", json!({"bodies": all}), 2),
+                    ("products", json!({"structure": "products"}), 2 + all.len()),
+                    ("alone", json!({"bodies": [bead]}), 0),
+                ] {
+                    let mut params = params;
+                    params["path"] = json!(path.to_str().unwrap());
+                    run(&mut s, "file.export_step", params).unwrap();
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let found = text.matches("NEXT_ASSEMBLY_USAGE_OCCURRENCE(").count();
+                    if found != usages || (usages > 0) != text.contains("'Welds'") {
+                        wrong.push(format!("{how}, {what}: {found} usages in the file, not {usages}"));
+                    }
+                }
+            }
+            none_wrong(&wrong);
+        }
+
+        /// A design converted flat, its parts put in components later: one each, the bead gets one of its own, in the folder;
+        /// both in one, first the plate and then the stem, the bead goes in that one with the second. Its look and place
+        /// stay, and undo takes it back.
+        #[test]
+        fn a_converted_weld_follows_its_parts_into_components_w961() {
+            let mut wrong = Vec::new();
+            for each in [true, false] {
+                let mut s = joint("fillet").unwrap().s;
+                let made = run(&mut s, "weld.to_bodies", json!({})).unwrap();
+                let bead = made["converted"][0]["body"].as_str().unwrap().to_owned();
+                let home = |s: &Session| s.doc.model_body_component(s.model.state().body(&bead).unwrap());
+                let at = part_corners(&s, &bead).unwrap();
+                let target = if each {
+                    run(&mut s, "component.from_bodies", json!({"bodies":["Plate","Stem"]})).unwrap();
+                    let own = s.doc.occurrences.last().map(|o| o.id.to_string()).unwrap();
+                    assert_eq!(s.doc.group_path(0, "components", &own), ["Welds", "Fillet"]);
+                    s.doc.components.last().map(|c| c.id).unwrap()
+                } else {
+                    run(&mut s, "component.create", json!({"name":"Frame","grounded":false})).unwrap();
+                    run(&mut s, "component.activate", json!({"component":0})).unwrap();
+                    let frame = s.doc.components.last().map(|c| c.id).unwrap();
+                    run(&mut s, "component.move_bodies", json!({"bodies":["Plate"],"component":frame})).unwrap();
+                    assert_eq!(home(&s), 0, "the stem is still in the root");
+                    run(&mut s, "component.move_bodies", json!({"bodies":["Stem"],"component":frame})).unwrap();
+                    assert_eq!(s.doc.model_body_folder(s.model.state().body(&bead).unwrap()).as_deref(), Some("Welds/Fillet"));
+                    frame
+                };
+                if home(&s) != target {
+                    wrong.push(format!("each {each}: in component {}, not {target}", home(&s)));
+                }
+                if !near(&part_corners(&s, &bead).unwrap(), &at, 1e-6) {
+                    wrong.push(format!("each {each}: the bead moved"));
+                }
+                if s.weld_copied_in(&bead).is_none() {
+                    wrong.push(format!("each {each}: it lost its look"));
+                }
+                run(&mut s, "edit.undo", json!({})).unwrap();
+                if home(&s) != 0 {
+                    wrong.push(format!("each {each}: undone, not in the root"));
+                }
+            }
+            none_wrong(&wrong);
+        }
+
+        /// A component with a converted fillet extracted to a file: plate 200 x 60 x 8 = 96000, stem 100 x 8 x 40 = 32000 and
+        /// bead 1600 mm3 are there once, 129600 in 3 bodies, at once, opened again, undone and with the link broken. With
+        /// the parts in the component the weld goes with them; the bead's own component leaves the weld here, a body still.
+        /// The link broken, the weld is here again in both cases, converted (H3).
+        /// The new design has the weld as a body in both cases.
+        #[test]
+        fn extracting_a_converted_weld_keeps_its_metal_once_w967() {
+            // the bodies of the design and the live beads over them
+            let metal = |s: &Session, count: usize, mm3: f64| -> Told {
+                let world = s.world_state().map_err(text)?;
+                let shown: Vec<solidcraft_doc::ModelBody> = s.with_weld_beads(world).bodies.clone();
+                let v = volume(&shown)?;
+                if shown.len() == count && (v - mm3).abs() < 1.0 { Ok(()) } else { Err(format!("{} bodies, {v} mm3", shown.len())) }
+            };
+            let mut wrong = Vec::new();
+            for own in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let file = |name: &str| json!(dir.path().join(name).to_str().unwrap());
+                let mut s = in_components(own).unwrap();
+                let made = run(&mut s, "weld.to_bodies", json!({})).unwrap();
+                let bead = made["converted"][0]["body"].as_str().unwrap().to_owned();
+                let home = s.doc.model_body_component(s.model.state().body(&bead).unwrap());
+                metal(&s, 3, 129_600.0).unwrap();
+                run(&mut s, "file.save", json!({"path": file("all.sc")})).unwrap();
+                run(&mut s, "component.extract", json!({"component": home, "path": file("part.sc")})).unwrap();
+                let here = |s: &mut Session| -> Told {
+                    metal(s, 3, 129_600.0)?;
+                    if own {
+                        is(s, 0, &Want::Body)
+                    } else if s.doc.welds.is_empty() {
+                        Ok(())
+                    } else {
+                        Err("the weld is still here".into())
+                    }
+                };
+                note(&mut wrong, &format!("own {own}, extracted"), here(&mut s));
+                note(&mut wrong, &format!("own {own}, opened again"), here(&mut opened_again(&s)));
+
+                let mut part = Session::default();
+                run(&mut part, "doc.open", json!({"path": file("part.sc")})).unwrap();
+                let told = if own { metal(&part, 1, 1600.0) } else { metal(&part, 3, 129_600.0) };
+                note(&mut wrong, &format!("own {own}, the new design"), told.and_then(|()| is(&mut part, 0, &Want::Body)));
+
+                let told = run(&mut s, "component.break_link", json!({"component": home}));
+                let told = told.and_then(|_| metal(&s, 3, 129_600.0)).and_then(|()| is(&mut s, 0, &Want::Body));
+                if s.doc.welds.len() != 1 {
+                    wrong.push(format!("own {own}: {} welds once the link is broken", s.doc.welds.len()));
+                }
+                note(&mut wrong, &format!("own {own}, link broken"), told);
+                let told = undo(&mut s).and_then(|()| undo(&mut s)).and_then(|()| metal(&s, 3, 129_600.0));
+                note(&mut wrong, &format!("own {own}, undone"), told.and_then(|()| is(&mut s, 0, &Want::Body)));
+            }
+            none_wrong(&wrong);
+        }
+
+        /// H40: a component linked, then placed upside down (180 degrees about x: y and z change sign), and its link broken:
+        /// its weld is on its joint all the way, also where it comes from the file, being deleted here before. A fillet a4 on
+        /// one side (16 x 100 mm3); one with a3 of its own behind (9 x 100 more, its legs 3 sqrt 2); a V 6 deep with one 2
+        /// deep on the other face, whose arrow side hangs on which way is up. No bead may change places with the other.
+        #[test]
+        fn a_weld_comes_back_on_a_component_placed_upside_down_w966c() {
+            let over = |[x, y, z]: [f64; 3]| [x, -y, -z];
+            // each bead's own box, to 0.01 mm, in order
+            let boxes = |s: &Session, turned: bool| -> std::result::Result<Vec<[i64; 6]>, String> {
+                let mut out = Vec::new();
+                for bead in drawn(s, 0)? {
+                    let (low, high) = around([&bead.body])?;
+                    let (a, b) = if turned { (over(low), over(high)) } else { (low, high) };
+                    let whole = |v: f64| (v * 100.0).round() as i64;
+                    let (least, most) = (|k: usize| whole(a[k].min(b[k])), |k: usize| whole(a[k].max(b[k])));
+                    out.push([least(0), least(1), least(2), most(0), most(1), most(2)]);
+                }
+                out.sort_unstable();
+                Ok(out)
+            };
+            let mut wrong = Vec::new();
+            for joint in ["one side", "both sides", "double V"] {
+                let mut s = if joint == "double V" { Session::default() } else { in_components(false).unwrap() };
+                let mut want = fillet(-50.0, 50.0, -4.0);
+                if joint == "both sides" {
+                    let line = on(&s, "Stem", "edge", [0.0, -4.0, 0.0]).unwrap();
+                    let behind = json!({"weld_type":"fillet","face":"flat","size":{"a":3}});
+                    let weld = json!({"replace":s.doc.welds[0].id,"weld_type":"fillet","face":"flat","size":{"a":4},"picks":{"line":[line]},
+                        "both_sides":true,"other_side":behind});
+                    run(&mut s, "weld.create", weld).unwrap();
+                    want = Want::Laid(Some(2500.0), ([-50.0, -4.0 - LEG, 0.0], [50.0, 4.0 + 3.0 * SQRT_2, LEG]));
+                }
+                if joint == "double V" {
+                    run(&mut s, "component.create", json!({"name":"Frame","grounded":false})).unwrap();
+                    boxed(&mut s, "PlateA", json!([60, 120, 10]), json!([-60, 0, 0])).unwrap();
+                    boxed(&mut s, "PlateB", json!([60, 120, 10]), json!([0, 0, 0])).unwrap();
+                    run(&mut s, "component.activate", json!({"component":0})).unwrap();
+                    let groove = [on(&s, "PlateA", "face", [0.0, 60.0, 5.0]).unwrap(), on(&s, "PlateB", "face", [0.0, 60.0, 5.0]).unwrap()];
+                    let v = |s: u32| json!({"weld_type":"butt","groove":"v","penetration":"partial","face":"flat","size":{"s":s}});
+                    let mut weld = v(6);
+                    (weld["picks"], weld["both_sides"], weld["other_side"]) = (json!({"groove":groove}), json!(true), v(2));
+                    run(&mut s, "weld.create", weld).unwrap();
+                }
+                let there = boxes(&s, true).unwrap();
+                assert!(!there.is_empty() && there != boxes(&s, false).unwrap(), "{joint}: a bead to tell the sides by");
+                for deleted in [false, true] {
+                    let mut s = opened_again(&s);
+                    let how = |what: &str| format!("{joint}, deleted {deleted}, {what}");
+                    let stands = |s: &mut Session| -> Told {
+                        let now = boxes(s, false)?;
+                        if now != there {
+                            return Err(format!("{now:?} for {there:?}"));
+                        }
+                        if joint == "double V" { Ok(()) } else { is(s, 0, &placed(&want, over)) }
+                    };
+                    let dir = tempfile::tempdir().unwrap();
+                    let file = |name: &str| json!(dir.path().join(name).to_str().unwrap());
+                    run(&mut s, "file.save", json!({"path": file("all.sc")})).unwrap();
+                    run(&mut s, "component.extract", json!({"component":"Frame","path": file("part.sc")})).unwrap();
+                    let frame = s.doc.occurrences.iter().find(|o| o.parent == 0).unwrap().id;
+                    run(&mut s, "occurrence.move", json!({"occurrence":frame,"axis":[1,0,0],"angle":"180 deg","origin":[0,0,0]})).unwrap();
+                    if deleted {
+                        let id = s.doc.welds[0].id;
+                        run(&mut s, "weld.delete", json!({"id": id})).unwrap();
+                    } else {
+                        note(&mut wrong, &how("linked and turned"), stands(&mut s));
+                    }
+                    let told = run(&mut s, "component.break_link", json!({"component":"Frame"}));
+                    note(&mut wrong, &how("unlinked"), told.and_then(|_| stands(&mut s)));
+                    if s.doc.welds.len() != 1 {
+                        wrong.push(how(&format!("{} welds", s.doc.welds.len())));
+                    }
+                }
+            }
+            none_wrong(&wrong);
+        }
+
+        /// H3: the live fillet, 100 long with 16 mm2, on a component extracted to a file stays where it is, on the link's
+        /// faces, also opened again, and on the history's once the link is broken: one weld, though the file has it too
+        /// with both parts in the component. Deleted here before, that one comes with the history.
+        #[test]
+        fn a_live_weld_stays_on_a_component_linked_and_unlinked_w967b() {
+            let mut wrong = Vec::new();
+            for (own, deleted) in [(false, false), (true, false), (false, true)] {
+                let how = |what: &str| format!("own {own}, deleted {deleted}, {what}");
+                let dir = tempfile::tempdir().unwrap();
+                let file = |name: &str| json!(dir.path().join(name).to_str().unwrap());
+                let there = fillet(-50.0, 50.0, -4.0);
+                let mut s = in_components(own).unwrap();
+                run(&mut s, "file.save", json!({"path": file("all.sc")})).unwrap();
+                let name = if own { "Plate" } else { "Frame" };
+                run(&mut s, "component.extract", json!({"component": name, "path": file("part.sc")})).unwrap();
+                note(&mut wrong, &how("linked"), is(&mut s, 0, &there));
+                note(&mut wrong, &how("opened again"), is(&mut opened_again(&s), 0, &there));
+                if deleted {
+                    let id = s.doc.welds[0].id;
+                    run(&mut s, "weld.delete", json!({"id": id})).unwrap();
+                }
+                let told = run(&mut s, "component.break_link", json!({"component": name}));
+                note(&mut wrong, &how("unlinked"), told.and_then(|_| is(&mut s, 0, &there)));
+                if s.doc.welds.len() != 1 {
+                    wrong.push(how(&format!("{} welds", s.doc.welds.len())));
+                }
+                note(&mut wrong, &how("unlinked and opened again"), is(&mut opened_again(&s), 0, &there));
+            }
+            none_wrong(&wrong);
+        }
+
+        /// A live weld goes into the new design only if its parts do: of the front fillet between plate and stem in one
+        /// component, yes; of the one between two components, extracted one at a time, no.
+        #[test]
+        fn a_new_design_has_only_its_own_live_welds_w967() {
+            for own in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("part.sc");
+                let mut s = in_components(own).unwrap();
+                let name = if own { "Plate" } else { "Frame" };
+                run(&mut s, "component.extract", json!({"component": name, "path": file.to_str().unwrap()})).unwrap();
+                assert_eq!(s.doc.welds.len(), 1, "own {own}: it stays here");
+                let mut part = Session::default();
+                run(&mut part, "doc.open", json!({"path": file.to_str().unwrap()})).unwrap();
+                if own {
+                    assert!(part.doc.welds.is_empty());
+                } else {
+                    is(&mut part, 0, &fillet(-50.0, 50.0, -4.0)).unwrap();
+                }
+            }
+        }
+
+        /// A converted bead is still its weld's (so drawn with the weld's look) after its plate took it along, twice, and
+        /// after the file is opened again; not once a tool cut it: the box takes all of it below z = 1 up to x = 100.
+        #[test]
+        fn a_moved_converted_weld_keeps_its_look_w961() {
+            let mut s = joint("fillet").unwrap().s;
+            let made = run(&mut s, "weld.to_bodies", json!({})).unwrap();
+            let body = made["converted"][0]["body"].as_str().unwrap().to_owned();
+            let first = s.model.state().body(&body).unwrap().body.solid_id();
+            for _ in 0..2 {
+                run(&mut s, "solid.move", json!({"bodies":["Plate"],"translate":[30,20,0]})).unwrap();
+                assert!(s.weld_copied_in(&body).is_some(), "moved");
+            }
+            assert_ne!(first, s.model.state().body(&body).unwrap().body.solid_id(), "the bead itself was moved");
+            let mut s = opened_again(&s);
+            assert!(s.weld_copied_in(&body).is_some(), "opened again");
+            run(&mut s, "solid.box", json!({"length":200,"width":200,"height":2,"corner":[-100,-100,-1],"operation":"new","body_name":"Knife"})).unwrap();
+            run(&mut s, "solid.combine", json!({"operation":"cut","target":body,"tools":["Knife"]})).unwrap();
+            assert!(s.weld_copied_in(&body).is_none(), "cut");
+        }
+
+        /// A converted fillet is in the folder Welds, Fillet of the design, of the component both parts are in, or, with the
+        /// parts in two components, as a component. The STEP file has the same tree, one usage for each step down: Welds and
+        /// Fillet (2); with the component before them (3); with two parts' components and the weld's own (5).
+        #[test]
+        fn converted_welds_are_in_a_folder_per_type_also_in_step_w861() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut wrong = Vec::new();
+            for (how, s, usages) in
+                [("no component", joint("fillet").map(|j| j.s), 2), ("one", in_components(false), 3), ("two", in_components(true), 5)]
+            {
+                let mut s = s.unwrap();
+                let made = run(&mut s, "weld.to_bodies", json!({})).unwrap();
+                let name = made["converted"][0]["body"].as_str().unwrap().to_owned();
+                let folder = if usages == 5 {
+                    let own = s.doc.occurrences.last().map(|o| o.id.to_string()).unwrap();
+                    Some(s.doc.group_path(0, "components", &own).join("/"))
+                } else {
+                    s.doc.model_body_folder(s.model.state().body(&name).unwrap())
+                };
+                if folder.as_deref() != Some("Welds/Fillet") {
+                    wrong.push(format!("{how}: in {folder:?}"));
+                }
+                let path = dir.path().join(format!("{usages}.step"));
+                run(&mut s, "file.export_step", json!({"path":path.to_str().unwrap()})).unwrap();
+                let text = std::fs::read_to_string(&path).unwrap();
+                let found = text.matches("NEXT_ASSEMBLY_USAGE_OCCURRENCE(").count();
+                if found != usages || !text.contains("'Welds'") || !text.contains("'Fillet'") {
+                    wrong.push(format!("{how}: {found} usages in the file, not {usages}"));
+                }
+            }
+            none_wrong(&wrong);
+        }
+
+        /// A fillet picked on the stem's edge only, made a body: 100 long, its legs 4 sqrt 2, so between (-50, -4 - LEG, 0)
+        /// and (50, -4, LEG). The plate it was found to touch, moved, takes the stem and the body along; so does the stem
+        /// after the file is opened again, and the plate by a new name. In components the body goes with its parts too:
+        /// in theirs where they share one, else as a part of its own that is welded to them.
+        #[test]
+        fn a_converted_weld_moves_with_its_parts_w860() {
+            let home = fillet(-50.0, 50.0, -4.0);
+            let mut wrong = Vec::new();
+            let at = |s: &Session, name: &str, by: [f64; 3]| -> Told {
+                let Want::Laid(_, corners) = moved(&home, by) else { return Err("no corners".into()) };
+                let there = part_corners(s, name)?;
+                if near(&there, &corners, 1e-2) { Ok(()) } else { Err(format!("the body is at {there:?}, not {corners:?}")) }
+            };
+            let convert = |s: &mut Session| -> std::result::Result<String, String> {
+                let made = run(s, "weld.to_bodies", json!({}))?;
+                made["converted"][0]["body"].as_str().map(str::to_owned).ok_or_else(|| "no body".into())
+            };
+
+            let mut s = joint("fillet").unwrap().s;
+            let body = convert(&mut s).unwrap();
+            let told = run(&mut s, "solid.move", json!({"bodies":["Plate"],"translate":[30,20,10]}));
+            note(&mut wrong, "its plate moved", told.and_then(|_| at(&s, &body, [30.0, 20.0, 10.0])));
+            let mut s = opened_again(&s);
+            let told = run(&mut s, "solid.move", json!({"bodies":["Stem"],"translate":[-30,0,0]}));
+            note(&mut wrong, "opened again, its stem moved", told.and_then(|_| at(&s, &body, [0.0, 20.0, 10.0])));
+            let told = run(&mut s, "body.rename", json!({"body":"Plate","name":"Renamed"}));
+            let told = told.and_then(|_| run(&mut s, "solid.move", json!({"bodies":["Renamed"],"translate":[0,-20,0]})));
+            note(&mut wrong, "its plate moved by a new name", told.and_then(|_| at(&s, &body, [0.0, 0.0, 10.0])));
+
+            let mut s = in_components(false).unwrap();
+            let frame = s.doc.occurrences.last().map(|o| o.id);
+            run(&mut s, "occurrence.move", json!({"occurrence":frame,"translate":[0,0,5]})).unwrap();
+            let body = convert(&mut s).unwrap();
+            note(&mut wrong, "in its parts' component", at(&s, &body, [0.0, 0.0, 5.0]));
+            let told = run(&mut s, "occurrence.move", json!({"occurrence":frame,"translate":[10,0,30]}));
+            note(&mut wrong, "its component moved", told.and_then(|_| at(&s, &body, [10.0, 0.0, 35.0])));
+
+            let mut s = in_components(true).unwrap();
+            let plate = s.doc.occurrences.first().map(|o| o.id).unwrap();
+            let body = convert(&mut s).unwrap();
+            note(&mut wrong, "in a component of its own", at(&s, &body, [0.0; 3]));
+            run(&mut s, "joint.solve", json!({})).unwrap();
+            let along = s.drag_group(&[plate]).map_err(text).map(|group| group.len());
+            note(&mut wrong, "dragged with its parts", if along == Ok(3) { Ok(()) } else { Err(format!("{along:?} parts, not 3")) });
+            none_wrong(&wrong);
+        }
+
         /// A layer 2 thick on a sketched rectangle `Len` by 10, with no part: 20 mm2 along `Len`. It follows the sketch, is
         /// hidden with it suppressed and lost with it deleted.
         #[test]

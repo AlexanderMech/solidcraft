@@ -539,8 +539,8 @@ pub(super) fn each<T>(
     rounds.iter().map(|(round, clicks)| read(&for_corner(s, clicks), parts[part].1, &[&round.arm], Turned::In, clicks)).collect()
 }
 
-/// [`super::clicked_from`] for the first cutout that [`named`] finds.
-pub(super) fn clicked_from(s: &WeldSettings, parts: &[(&str, &Body)]) -> Option<(P3, P3)> {
+/// [`super::skins_clicked`] for the first cutout that [`named`] finds.
+pub(super) fn skins_clicked(s: &WeldSettings, parts: &[(&str, &Body)]) -> Option<(P3, [P3; 2])> {
     let (part, rounds) = named(s, parts, None)?;
     let (round, clicks) = rounds.first()?;
     let (body, arms, at) = (parts[part].1, [&round.arm], on_cutout(clicks));

@@ -49,6 +49,8 @@ use solidcraft_kernel::{Body, Contact, ContactKind, Result, RunArc, open_stretch
 use crate::weld::{WeldPick, WeldSettings};
 use crate::weld_tab_slot::tab_in_slot;
 
+mod cut_open;
+
 /// How far apart parts may be for their joint to be found: AWS D1.1's largest fillet root
 /// opening (D1.1:2025 7.21.1; 2000: 5.22.1), the widest gap the weld tolerances build.
 pub const DEFAULT_REACH_MM: f64 = 5.0;
@@ -64,7 +66,7 @@ pub struct GapLimit {
 
 /// The widest gap (root opening) the welding standards allow for the weld `settings` describe,
 /// between parts the thinner of which is `thickness` mm thick where known: the larger of ISO 9692
-/// (-1:2004, -2:2023 FDIS) and AWS D1.1:2000, whatever the process (Alexander, 14 Dec 2026). A
+/// (-1:2004, -2:2023 FDIS) and AWS D1.1:2000, whatever the process (AlexanderMech, 14 Dec 2026). A
 /// fillet's or a tack's comes from its own standard at level D ([`crate::weld_tolerance`]), as
 /// its builder refuses past it. `None` for a weld with no gap between parts: spot and seam (their
 /// own fit-up notices), stud, surfacing.
@@ -87,12 +89,12 @@ pub fn max_gap(settings: &WeldSettings, thickness: Option<f64>) -> Option<GapLim
         }
         // a tack has no throat to read ISO 5817 row 3.2 at: AWS's
         "tack" => limit(DEFAULT_REACH_MM, "AWS D1.1:2000 5.22.1, fillet weld assembly"),
-        // ISO 9692-1:2004 Table 1 ref. 1.1 (raised edges) gives no gap: Alexander's 8 mm
-        "edge" => limit(8.0, "no standard gives an edge weld's gap: Alexander, 14 Dec 2026"),
+        // ISO 9692-1:2004 Table 1 ref. 1.1 (raised edges) gives no gap: AlexanderMech's 8 mm
+        "edge" => limit(8.0, "no standard gives an edge weld's gap: AlexanderMech, 14 Dec 2026"),
         "plug" => limit(2.0, "AWS D1.1:2000 5.22.1.1, faying surfaces of plug and slot welds"),
         // R = 0 as detailed, +3 as fit-up (SMAW, GMAW, FCAW; SAW +2)
         "butt" if settings.groove == "flare_bevel" => limit(3.0, "AWS D1.1:2000 Figure 3.3, BTC-P10, root opening as fit-up"),
-        // no flare-V joint in D1.1:2000: the flare bevel's, Alexander, 14 Dec 2026
+        // no flare-V joint in D1.1:2000: the flare bevel's, AlexanderMech, 14 Dec 2026
         "butt" if FLARE_GROOVES.contains(&settings.groove.as_str()) => {
             limit(3.0, "AWS D1.1:2000 Figure 3.3, BTC-P10 (flare bevel; no flare-V joint given), root opening as fit-up")
         }
@@ -320,10 +322,14 @@ pub fn welds_on_joints(template: &WeldSettings, joints: &[PickedJoint], parts: &
             .iter()
             .map(|face| {
                 let (part, name) = if face.part == 0 { first } else { second };
-                let beside = point_beside(part, face.face, &picked.joint, tol)?;
-                // set off the corner's line into its own face, where that stays on the face
-                let inset = into_face(part, face.face, beside, &picked.joint);
-                let point = part.point_lies_on_face(face.face, Vec3::from(inset), tol).ok().flatten().map_or(beside, Into::into);
+                // set off the corner's line into its own face, where that stays on the face: beside the
+                // run's middle, or where the face is cut away there, the middle of a part of the run
+                let inset = |stretch: [f64; 2]| -> Option<[f64; 3]> {
+                    let joint = cut(&picked.joint, stretch);
+                    let beside = point_beside(part, face.face, &joint, tol)?;
+                    part.point_lies_on_face(face.face, Vec3::from(into_face(part, face.face, beside, &joint)), tol).ok().flatten().map(Into::into)
+                };
+                let point = PICK_STRETCHES.into_iter().find_map(inset).or_else(|| point_beside(part, face.face, &picked.joint, tol))?;
                 Some(WeldPick {
                     point: None,
                     edge: None,
@@ -437,6 +443,10 @@ fn point_beside(part: &Body, face: usize, joint: &FoundJoint, tol: f64) -> Optio
 /// lands on.
 const PICK_INSET: f64 = 0.5;
 
+/// The parts of a joint's run, as fractions of it, beside whose middles a face's pick is looked for
+/// in turn: the whole run, its halves, its quarters.
+const PICK_STRETCHES: [[f64; 2]; 7] = [[0.0, 1.0], [0.0, 0.5], [0.5, 1.0], [0.0, 0.25], [0.25, 0.5], [0.5, 0.75], [0.75, 1.0]];
+
 /// `p`, a point on the line of inside corner `joint` lying on planar face `face` of `part`, moved
 /// [`PICK_INSET`] into that face, across the line toward the corner's air. On the line a point lies
 /// on both parts, and the weld builder finds each pick's part from its point alone: both picks on
@@ -498,7 +508,12 @@ pub fn find_joints(parts: [&Body; 2], reach: f64) -> Result<Vec<FoundJoint>> {
     }
     // The coarser of the two parts' own tolerances.
     let tol = tolerance(&parts);
-    for c in parts[0].contacts_with(parts[1], reach, tol)? {
+    let mut contacts = parts[0].contacts_with(parts[1], reach, tol)?;
+    // the corners an opening at the middle of their run hid, after the other corners
+    let corners = contacts.iter().take_while(|c| c.kind == ContactKind::InsideCorner).count();
+    let hidden = cut_open::corners_cut_open(parts, &contacts, reach, tol);
+    contacts.splice(corners..corners, hidden);
+    for c in contacts {
         let joint = found_joint(c);
         if joint.kind != JointKind::InsideCorner {
             found.push(joint);
@@ -511,6 +526,16 @@ pub fn find_joints(parts: [&Body; 2], reach: f64) -> Result<Vec<FoundJoint>> {
         }
     }
     Ok(found)
+}
+
+/// The inside corners between `parts` whose edge lies no farther than `reach` mm off the face at either
+/// end, whatever stands beside them ([`find_joints`] looks for open space as far off as its reach).
+pub(crate) fn corners_within(parts: [&Body; 2], reach: f64) -> Result<Vec<FoundJoint>> {
+    if parts.iter().any(|p| p.is_mesh()) {
+        return Ok(Vec::new());
+    }
+    let found = parts[0].contacts_with(parts[1], reach, tolerance(&parts))?;
+    Ok(found.into_iter().map(found_joint).filter(|j| j.kind == JointKind::InsideCorner).collect())
 }
 
 /// The joint the kernel's contact `c` is, its bodies 0 and 1 the parts 0 and 1.

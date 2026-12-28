@@ -17,8 +17,8 @@
 //! shortcut: any other builder's bead cut here keeps square ends, told; upgrade when that builder shapes
 //! the ends of a part of its path.
 
-mod round_tab;
 mod by_piece;
+mod round_tab;
 mod shaped;
 mod twice;
 mod whole_course;
@@ -39,13 +39,13 @@ use solidcraft_kernel::{Body, BoolOp, EdgeCurveKind, PathSeg, PointClass, edge_c
 
 use super::contact::{ModelSnapshot, contact_edges, snapshot};
 use super::edge_stack::{notched, tells_not_picked};
-use super::{halves, merged};
 use super::{
     BuiltWeld, Picked, Result, TOUCH, WeldBuildRefusal, WeldEdit, WeldNotice, WeldTask, arr, bead_run, bent_end, bent_sides, build_as_set, curved,
     distance_within, dot, edge_joints, far_pick, fillet_in_passes, fillet_joints, fillet_picks_closed, fillet_runs_closed, find_joints, joint_faces,
     mitre_picked, named, nearest, other_side_added, picked, plate, plate_across, rings, rotate_about_m, row_not_shown, row_of, seam_line,
     sections_told, slot_of, start_pick, starting_at, to_segment, touching_mitre, vadd, vscale, vsub, vunit,
 };
+use super::{halves, merged};
 use crate::weld::{WeldPick, WeldSettings};
 use crate::weld_edge::{EdgeSide, far_joint};
 use crate::weld_fillet::{FilletPick, PlacedSection, RowSection, from_start, openings, ring_start, row_round};
@@ -86,7 +86,16 @@ fn runs_along(s: &WeldSettings, parts: &[(&str, &Body)]) -> bool {
 /// `s` without its From/To and intermittent lengths: the weld whole. Its start is kept where its
 /// two ends differ: it says which is which.
 pub(super) fn whole_of(s: &WeldSettings) -> WeldSettings {
-    let mut whole = WeldSettings { extent: None, other_extent: None, spans: None, staggered: false, sections: Vec::new(), near_way: None, near_ways: None, ..s.clone() };
+    let mut whole = WeldSettings {
+        extent: None,
+        other_extent: None,
+        spans: None,
+        staggered: false,
+        sections: Vec::new(),
+        near_way: None,
+        near_ways: None,
+        ..s.clone()
+    };
     let [first, last] = super::end_shapes(s);
     if first == last {
         whole.picks.remove("start");
@@ -233,7 +242,8 @@ pub(super) fn build(s: &WeldSettings, parts: &[(&str, &Body)], task: Option<&Wel
         }
         // (over an opening in the joint one path runs on, read here in two: its builder tells it when
         // lengths are laid)
-        let told = |n: &WeldNotice| matches!(n, WeldNotice::JointPaths { .. } | WeldNotice::Fillet(crate::weld_fillet::FilletNotice::StopsAtGap { .. }));
+        let told =
+            |n: &WeldNotice| matches!(n, WeldNotice::JointPaths { .. } | WeldNotice::Fillet(crate::weld_fillet::FilletNotice::StopsAtGap { .. }));
         if !notices.iter().any(told)
             && let Some(apart) = joint_paths(&whole.paths)
         {
@@ -466,9 +476,8 @@ fn cut(s: &WeldSettings, parts: &[(&str, &Body)], task: &WeldTask, curved: bool)
     let _span = solidcraft_profile::span("weld", "lengths_cut");
     let one = |s: &WeldSettings, shift: f64, second: bool, from: Option<[f64; 3]>| -> Result<BuiltWeld> {
         let whole = whole_in_row(&whole_of(s), parts, task, curved)?;
-        let cut_to = |bodies: &[Body], notices: &[WeldNotice]| {
-            lay(s, parts, Some((task, curved)), bodies, notices, &whole.paths, shift, second, from)
-        };
+        let cut_to =
+            |bodies: &[Body], notices: &[WeldNotice]| lay(s, parts, Some((task, curved)), bodies, notices, &whole.paths, shift, second, from);
         // (never by a cut: under a wide cap one goes through the opposite side's too)
         if s.weld_type == "edge"
             && let Some(caps) = round_tab::caps_laid(s, parts, &whole, (shift, second, from))
@@ -1563,9 +1572,8 @@ fn rows_deposited(s: &WeldSettings, built: &BuiltWeld, joint: [Option<f64>; 2]) 
         };
     }
     let Some([start, length]) = s.extent else { return joint };
-    let past = |n: &WeldNotice| {
-        matches!(n, WeldNotice::ExtentPastEnd { .. } | WeldNotice::Fillet(crate::weld_fillet::FilletNotice::RowPastJoint { .. }))
-    };
+    let past =
+        |n: &WeldNotice| matches!(n, WeldNotice::ExtentPastEnd { .. } | WeldNotice::Fillet(crate::weld_fillet::FilletNotice::RowPastJoint { .. }));
     // (past the path's end it stops there; round a closed one it runs on over the start)
     // (a side shorter than the other ends at its own end untold)
     let stops = notices.iter().any(past) || !super::path_closes(notices);
@@ -1937,7 +1945,7 @@ fn root_pieces(s: &WeldSettings, parts: &[(&str, &Body)], task: &WeldTask, curve
     // across a gap: the found corner of each two faces picked
     if let [a, b] = named(&[&line])[..]
         && line.iter().all(|p| !p.edge)
-        && let Ok(joints) = find_joints([parts[a].1, parts[b].1], DEFAULT_REACH_MM)
+        && let Ok(joints) = find_joints([parts[a].1, parts[b].1], super::joint_reach(s, [parts[a].1, parts[b].1]))
     {
         let mut seen: Vec<[[f64; 3]; 2]> = Vec::new();
         for joint in line.chunks(2).filter_map(|group| nearest(&joints, Some(JointKind::InsideCorner), group, a)) {

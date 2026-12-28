@@ -28,7 +28,7 @@ use super::{
 use crate::weld::{WeldPick, WeldSettings};
 use crate::weld_contact::{ContactEdge, Root, fillet_legs};
 use crate::weld_fillet::{FilletFace, FilletWeld, OutsideCorner, OutsideCorners, RootJoint, roots_told};
-use crate::weld_tolerance::{Deviation, Family};
+use crate::weld_tolerance::Deviation;
 
 /// The most reasons for a missing bead named one by one.
 const MOST_REASONS: usize = 4;
@@ -1055,9 +1055,7 @@ pub(super) fn build(s: &WeldSettings, parts: &[(&str, &Body)], joint: &Arc<Joint
     // (round one standing part: on a frame a root also ends where another part covers it)
     let one = joint.joint.roots.windows(2).all(|w| w[0].rest == w[1].rest);
     if joint.joint.around && one && free > 0 {
-        notices.push(format!(
-            "{STAYS_OPEN}, it stops at {free} place(s) where the foot has no corner for a fillet to run on in."
-        ));
+        notices.push(format!("{STAYS_OPEN}, it stops at {free} place(s) where the foot has no corner for a fillet to run on in."));
     }
     if !uncut.is_empty() {
         notices.push(format!("Not cut off everywhere at the other parts: {}.", uncut.join(", ")));
@@ -1153,7 +1151,7 @@ fn standards_told(s: &WeldSettings, parts: &[(&str, &Body)], joint: &SewnJoint) 
         way: None,
         ends: [End::Square; 2],
         corner: OutsideCorners::from(OutsideCorner::Wrap),
-        family: Family::of_weld(&s.symbol_standard, s.quality.as_deref()),
+        family: s.family(),
         level: super::level(s),
         concavity: s.tolerances.get(Deviation::Concavity.key()).copied(),
         convexity: s.tolerances.get(Deviation::Convexity.key()).copied(),

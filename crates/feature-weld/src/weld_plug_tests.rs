@@ -331,7 +331,7 @@ fn a_hole_with_no_part_under_it_is_filled_shut() {
     let hole = wall(&top, IN, X);
     let shut = |others: &[&Body], from: [f64; 3], style: PlugStyle| {
         let body = shut_weld(&top, others, hole, Some(from), &style).unwrap();
-        Plug { body, gap: None }
+        Plug { body, gap: None, tilt: 0.0 }
     };
     close(volume(&shut(&[], IN, PlugStyle::default())), ROUND * T);
     let h = 1.5;
@@ -360,7 +360,7 @@ fn a_hole_in_a_round_tube_is_filled_shut_but_not_round_a_bar_nor_is_its_bore_w56
     for (z, mouth) in [(24.0, 24.0), (20.0, 19.08)] {
         let from = Some([30.0, 0.0, z]);
         let body = shut_weld(&tube, &[], hole, from, &PlugStyle::default()).unwrap();
-        close(volume(&Plug { body, gap: None }), 456.756_157);
+        close(volume(&Plug { body, gap: None, tilt: 0.0 }), 456.756_157);
         let (at, way) = shut_mouth(&tube, hole, from).unwrap();
         assert!((at[2] - mouth).abs() < 0.2 && (way[2] > 0.999) == (z > 22.0), "clicked at z {z}: {at:?} {way:?}");
     }
@@ -833,9 +833,8 @@ fn a_washer_on_the_base_is_filled_over_and_a_pipe_there_is_not_w637() {
 #[ignore = "a timing: run it alone"]
 fn time_twenty_slots_with_a_tab_in_each_w521() {
     let at = |k: u32| 30.0 * f64::from(k);
-    let slotted = (0..20).fold(cuboid([-30.0, -40.0, 0.0], [600.0, 40.0, 10.0]), |plate, k| {
-        cut(plate, cuboid([at(k) - 3.3, -10.3, -1.0], [at(k) + 3.3, 10.3, 11.0]))
-    });
+    let slotted = (0..20)
+        .fold(cuboid([-30.0, -40.0, 0.0], [600.0, 40.0, 10.0]), |plate, k| cut(plate, cuboid([at(k) - 3.3, -10.3, -1.0], [at(k) + 3.3, 10.3, 11.0])));
     let tabs: Vec<Body> = (0..20).map(|k| cuboid([at(k) - 3.0, -10.0, -20.0], [at(k) + 3.0, 10.0, 10.0])).collect();
     let start = std::time::Instant::now();
     for tab in &tabs {
@@ -1126,8 +1125,7 @@ fn a_tab_in_any_plate_is_filled_round_w570() {
 /// more than 20 m from the origin: the same volumes, in one piece.
 #[test]
 fn a_part_in_a_hole_turned_moved_and_far_off_is_filled_the_same_w570() {
-    let far =
-        |b: &Body| solidcraft_kernel::transform(b, [10_000.0, -20_000.0, 5_000.0].into(), Vec3::ZERO, [1.0, 2.0, 3.0].into(), 0.6).unwrap();
+    let far = |b: &Body| solidcraft_kernel::transform(b, [10_000.0, -20_000.0, 5_000.0].into(), Vec3::ZERO, [1.0, 2.0, 3.0].into(), 0.6).unwrap();
     let slotted = || slab(10.0, vec![opening([20.6, 6.6], [0.0; 2])]);
     let tab = |z: f64| bar([20.0, 6.0], [0.0; 2], [-20.0, z]);
     let mut cases = crate::weld_motion_tests::Cases::default();

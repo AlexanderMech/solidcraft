@@ -1491,6 +1491,11 @@ mod weld_tests {
         let refused = s.execute("weld.create", &both).unwrap_err().to_string();
         assert!(refused.contains("joint 2 of 2") && refused.contains("W1 is already here"), "{refused}");
         assert_eq!(json!(ids(&s)), json!([right]), "all or none");
+
+        let behind = json!({"id":right,"picks":{"line":[foot("Left", -60.0, 4.0), foot("Right", 60.0, 4.0)]}});
+        let made = s.execute("weld.like", &behind).unwrap();
+        assert_eq!((ids(&s).len(), &made["all"]), (3, &json!(ids(&s)[1..])), "{made}");
+        assert!(s.doc.welds.iter().all(|w| w.settings.size["a"] == 4.0 && w.settings.face == "flat"));
     }
     /// Ruling of 27 Dec ("these should become 2 different welds"): a web 12 thick on a plate 12 thick that is 40 wide in front of it for
     /// 60 and then 4 for 40, one click at the web's foot, legs of 8. Two welds in one undo step, each with its own number and symbol: 8
@@ -1742,9 +1747,9 @@ mod weld_tests {
         s.doc_mut().welds[0].settings.plain_texture = true;
         let _ = s.with_weld_beads(world.clone());
         assert!(s.weld_bead_looks().is_empty());
-        s.set_weld_hidden(id, true);
+        s.execute("browser.visibility", &json!({"tree_folders":[Session::weld_bead_key(id)],"visible":false})).unwrap();
         assert!(Arc::ptr_eq(&s.with_weld_beads(world.clone()), &world));
-        s.set_weld_hidden(id, false);
+        s.execute("browser.visibility", &json!({"tree_folders":[Session::weld_bead_key(id)],"visible":true})).unwrap();
         s.set_welds_folder_hidden(true);
         assert!(Arc::ptr_eq(&s.with_weld_beads(world.clone()), &world));
         s.set_welds_folder_hidden(false);
@@ -1832,7 +1837,8 @@ mod weld_tests {
         let legs = s.welds_carried_by(&world, &["Stem".to_string()]);
         assert_eq!(legs.len(), 1, "legs 5 and 6");
         assert!(legs[0].fits(&shift(0.0, 0.0, 0.2)) && !legs[0].fits(&shift(0.0, 0.0, 5.0)), "legs 5 and 6, 0.2 and 5 mm off");
-        s.set_weld_hidden(s.doc.welds[0].id, true);
+        let bead = Session::weld_bead_key(s.doc.welds[0].id);
+        s.execute("browser.visibility", &json!({"tree_folders":[bead],"visible":false})).unwrap();
         assert!(s.welds_carried_by(&world, &["Stem".to_string()]).is_empty(), "a hidden weld is not drawn");
     }
     /// A part whose face changed shape while its vertices stayed (a stem's arc side bent further,

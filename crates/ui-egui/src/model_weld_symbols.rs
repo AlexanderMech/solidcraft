@@ -592,12 +592,6 @@ pub(crate) fn shown(app: &SolveApp) -> bool {
     !app.session.folder_hidden(&folder_key(0)) && !app.session.folder_hidden(&kind_key(0, WELDS))
 }
 
-/// The key `browser.visibility` hides weld `id`'s symbol alone by (W18, W87), inside the Weld
-/// Symbols kind's.
-pub(crate) fn hide_key(id: u64) -> String {
-    format!("{}/{id}", crate::model_annotations::kind_key(0, WELDS))
-}
-
 /// The sign the row writes for a symbol's elementary shape (W87), where one reads plainly as text.
 fn sign(kind: weld::Kind) -> Option<&'static str> {
     use weld::Kind as K;
@@ -734,6 +728,7 @@ pub(crate) fn click(app: &mut SolveApp, at: Pos2, double: bool) -> bool {
         crate::dialogs_weld::edit(app, id);
     } else {
         crate::browser::select_weld(app, id);
+        app.tree.weld_symbol_picked = true;
         let name = app.session.doc.welds.iter().find(|w| w.id == id).map(|w| w.name()).unwrap_or_default();
         app.set_status(format!("{name} selected: drag its symbol to move it, its arrowhead to slide it, double-click to edit it"), false);
     }

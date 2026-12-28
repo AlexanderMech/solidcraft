@@ -107,16 +107,42 @@ pub struct WeldBeads {
     refused_why: String,
     /// Welds placed before their beads were worked out.
     early: BTreeSet<u64>,
+    /// The beads welds had before the ones in `built`, the newest last, at most one per weld: an
+    /// undo takes them back with no build.
+    before: Vec<(u64, Built)>,
     /// What the user is still to be told of those.
     news: Vec<WeldNews>,
 }
 
+/// How many welds' beads are kept for an undo ([`WeldBeads::before`]).
+const EARLIER: usize = 256;
+
 impl WeldBeads {
+    /// Keep `built` as the beads of weld `id`, and the ones it had for an undo.
+    fn keep(&mut self, id: u64, built: Built) {
+        if let Some(old) = self.built.insert(id, built) {
+            self.set_aside(id, old);
+        }
+    }
+
+    /// Keep `old`, beads weld `id` had, for an undo. (Not an early weld's stand-in, nor the last good
+    /// beads of one that does not build.)
+    fn set_aside(&mut self, id: u64, old: Built) {
+        if old.failed.is_some() || old.region.is_none() || old.beads.is_err() {
+            return;
+        }
+        self.before.retain(|(of, _)| *of != id);
+        if self.before.len() >= EARLIER {
+            self.before.remove(0);
+        }
+        self.before.push((id, old));
+    }
+
     /// Let go of the kernel forms of every bead held here (CodeRabbit on #29046: a tab sent to the
     /// background lets go of its beads' forms with its parts'; they come back when used again).
     /// The model's state holds no bead, so the model's own release does not reach them.
     pub(crate) fn take_kernel_forms(&self, out: &mut Vec<solidcraft_kernel::LetGoForm>) {
-        for built in self.built.values() {
+        for built in self.built.values().chain(self.before.iter().map(|(_, built)| built)) {
             for bead in built.beads.iter().flatten() {
                 bead.body.take_kernel_form(out);
             }
@@ -286,10 +312,12 @@ fn untouched(built: &Built, now: &Arc<ModelState>) -> bool {
 /// The bodies that changed from `before` to `now` (moved, edited, added, removed): each as it is
 /// now, or as it was where it is gone.
 fn changed<'a>(before: &'a ModelState, now: &'a ModelState) -> Vec<&'a ModelBody> {
+    // (by name once: asked for every weld after every change)
+    let (was, is) = (before.bodies_by_name(), now.bodies_by_name());
     now.bodies
         .iter()
-        .filter(|b| before.body(&b.name).is_none_or(|old| !old.body.same_shape(&b.body)))
-        .chain(before.bodies.iter().filter(|b| now.body(&b.name).is_none_or(|new| !new.body.same_shape(&b.body))))
+        .filter(|b| was.get(b.name.as_str()).is_none_or(|old| !old.body.same_shape(&b.body)))
+        .chain(before.bodies.iter().filter(|b| is.get(b.name.as_str()).is_none_or(|new| !new.body.same_shape(&b.body))))
         .collect()
 }
 
@@ -322,7 +350,7 @@ fn carry(built: &Built, now: &Arc<ModelState>, standard: Option<[u8; 3]>) -> Opt
     let moved = |b: &ModelBody| {
         solidcraft_kernel::place_matrix(&b.body, m)
             .ok()
-            .map(|body| ModelBody::new(b.name.clone(), body.with_color(shown_colour(&built.settings, standard)), 0))
+            .map(|body| ModelBody::new(b.name.clone(), body.with_color(shown_colour(&built.settings, standard)), 0).drawn_from(b, &m))
     };
     let beads = beads.iter().map(moved).collect::<Option<Vec<_>>>()?;
     let course = built.course.as_ref().map(|c| {
@@ -349,7 +377,6 @@ fn course(settings: &WeldSettings, model: &ModelState) -> Option<Arc<Course>> {
     if settings.weld_type != "seam" {
         return None;
     }
-    let parts: Vec<(&str, &Body)> = model.bodies.iter().map(|b| (b.name.as_str(), &b.body)).collect();
     let (path, up) = solidcraft_doc::weld_build::seam_run(settings, &parts)?;
     let half = settings.size.get("w")? / 2.0;
     Some(Arc::new(Course { path: path.into_iter().map(Vec3::from).collect(), up: up.into(), half }))
@@ -550,6 +577,17 @@ pub fn build_weld_preview_noted(settings: &WeldSettings, world: &ModelState) -> 
         .map_err(|e| e.to_string())
 }
 
+/// `built` with the display mesh of each bead made here, off the window thread, and kept with the
+/// solid: the preview, the placed bead and each recolouring are drawn from it, where each made its
+/// own on the window thread. The beads stay the solids they are.
+fn drawn_ahead(mut built: BuiltWeld) -> BuiltWeld {
+    for bead in &mut built.bodies {
+        *bead = bead.keeping_meshes();
+        ModelBody::new(String::new(), bead.clone(), 0).make_drawn();
+    }
+    built
+}
+
 /// A weld's preview ([`build_weld_preview_saving`]).
 #[derive(Clone, Default)]
 pub struct WeldPreview {
@@ -583,7 +621,7 @@ pub struct WeldPreview {
 /// builder tells of the weld's path.
 pub fn build_weld_preview_saving(settings: &mut WeldSettings, world: &ModelState) -> Result<WeldPreview, String> {
     let built = built_saving_start(settings, world);
-    preview_of(built, settings, world)
+    preview_of(built.map(drawn_ahead), settings, world)
 }
 
 /// [`build_weld_preview_adding`] for the request `task` of the open Weld panel: a newer request
@@ -599,7 +637,7 @@ pub fn build_weld_preview_for(
     }
     let parts: Vec<(&str, &Body)> = world.bodies.iter().map(|b| (b.name.as_str(), &b.body)).collect();
     let built = task.build_saving_start(settings, &parts);
-    preview_of(built, settings, world)
+    preview_of(built.map(drawn_ahead), settings, world)
 }
 
 /// What the Weld panel shows of `built`, the weld `settings` on the model `world`.
@@ -1087,12 +1125,12 @@ impl Session {
 
     /// Give the design the parts each weld's kept beads touch, which it ties ([`touched`]).
     fn share_touches(&self, held: &WeldBeads) {
-        let touches: BTreeMap<u64, BTreeSet<String>> =
-            held.built.iter().filter(|(_, b)| !b.touches.is_empty()).map(|(id, b)| (*id, b.touches.clone())).collect();
+        let touches = || held.built.iter().map(|(id, b)| (id, &b.touches)).filter(|(_, parts)| !parts.is_empty());
+        // (looked at several times a frame: copied only when they changed)
         if let Ok(mut ties) = self.doc.weld_touches.lock()
-            && *ties != touches
+            && !ties.iter().eq(touches())
         {
-            *ties = touches;
+            *ties = touches().map(|(id, parts)| (*id, parts.clone())).collect();
         }
     }
 
@@ -1111,7 +1149,7 @@ impl Session {
             let model = Arc::new(ModelState::default());
             let touches = BTreeSet::new();
             let notices = Arc::from([]);
-            held.built.insert(
+            held.keep(
                 id,
                 Built {
                     model,

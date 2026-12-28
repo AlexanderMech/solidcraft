@@ -483,6 +483,57 @@ mod weld_tests {
         assert!(refused.is_err_and(|e| e.to_string().contains("at most 4.0 mm")), "the square's preview is not the V's bead");
         assert_eq!(s.doc, before);
     }
+    /// Ruling of 27 Dec ("these should become 2 different welds"): a web 12 thick on a plate 12 thick that is 40 wide in front of it for
+    /// 60 and then 4 for 40, one click at the web's foot, legs of 8. Two welds in one undo step, each with its own number and symbol: 8
+    /// on the wide part, 32 mm2 x 60 = 1920 mm3, and 4 on the narrow one, 8 x 40 = 320, and it is told. Legs of 4 fit all along: one
+    /// weld, 800. Edited to 8 it is these two, itself the first. A From/To asked for stays one weld.
+    #[test]
+    fn a_plate_that_steps_back_at_its_end_makes_a_weld_each() {
+        let mut s = Session::default();
+        for solid in [
+            json!({"length":100,"width":60,"height":12,"corner":[0,-40,-12],"operation":"new","body_name":"Plate"}),
+            json!({"length":41,"width":37,"height":14,"corner":[60,-41,-13],"operation":"cut","targets":["Plate"]}),
+            json!({"length":100,"width":12,"height":60,"corner":[0,0,0],"operation":"new","body_name":"Web"}),
+        ] {
+            s.execute("solid.box", &solid).unwrap();
+        }
+        let (index, _) = s.world_state().unwrap().body("Web").unwrap().body.nearest_edge([30.0, 0.0, 0.0].into(), 1e-6).unwrap().unwrap();
+        let foot = json!({"line":[{"body":"Web","index":index,"edge":[30.0, 0.0, 0.0]}]});
+        let weld = |z: f64| json!({"weld_type":"fillet","face":"flat","size":{"z":z},"picks":foot});
+        let ids = |s: &Session| s.doc.welds.iter().map(|w| w.id).collect::<Vec<_>>();
+        let laid = |s: &Session| s.weld_beads().iter().map(|b| b.body.volume_at(1e-9).unwrap()).collect::<Vec<f64>>();
+        let two = |s: &Session, made: &Value| {
+            assert_eq!((ids(s).len(), &made["all"], &made["number"]), (2, &json!(ids(s)), &json!("W1")), "{made}");
+            assert_eq!(s.doc.welds.iter().map(|w| w.number).collect::<Vec<_>>(), [1, 2]);
+            assert!(s.doc.welds.iter().zip([8.0, 4.0]).all(|(w, z)| (w.settings.size["z"] - z).abs() < 1e-6), "{made}");
+            let symbols: Vec<_> = s.doc.welds.iter().map(|w| w.symbol.clone()).collect();
+            assert!(symbols.iter().all(Option::is_some) && symbols[0] != symbols[1], "a symbol each, with its own size");
+            let laid = laid(s);
+            assert!(laid.len() == 2 && laid.iter().zip([1920.0, 320.0]).all(|(v, want)| (v - want).abs() < 2e-3 * want), "{laid:?}");
+            let told = made["notes"].as_array().unwrap().iter().filter(|n| n.as_str().is_some_and(|n| n.contains("steps back"))).count();
+            assert_eq!(told, 1, "{made}");
+        };
+        let made = s.execute("weld.create", &weld(8.0)).unwrap();
+        two(&s, &made);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.doc.welds.is_empty(), "one undo step");
+
+        let made = s.execute("weld.create", &weld(4.0)).unwrap();
+        assert!(ids(&s).len() == 1 && made.get("all").is_none(), "it fits all along: {made}");
+        assert!((laid(&s)[0] - 800.0).abs() < 1.0, "{:?}", laid(&s));
+        let mut larger = weld(8.0);
+        larger["replace"] = made["id"].clone();
+        let edited = s.execute("weld.create", &larger).unwrap();
+        assert_eq!(edited["id"], made["id"]);
+        two(&s, &edited);
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+
+        let mut along = weld(8.0);
+        along["extent"] = json!([0, 100]);
+        let made = s.execute("weld.create", &along).unwrap();
+        assert!(ids(&s).len() == 1 && made.get("all").is_none(), "a From/To asked for: {made}");
+    }
     /// WW1 (weld test guide, workflows): one fillet along two stems' feet; one stem deleted, the
     /// other joint is still built and the weld says which joint went, instead of the whole weld
     /// lost with no word (weldjointslost).
@@ -840,6 +891,82 @@ mod weld_tests {
         edited["replace"] = json!(999_999);
         assert!(s.execute("weld.create", &edited).is_err());
         assert_eq!(s.doc, before);
+    }
+    #[test]
+    fn an_undone_weld_edit_draws_the_beads_it_had_w206() {
+        let mut s = Session::default();
+        let first = crate::tests::tee_weld(&mut s, 0, json!({"face":"flat","size":{"a":3}}));
+        let id = s.execute("weld.create", &first).unwrap()["id"].clone();
+        // the web is 40 long: a flat fillet of throat a fills a² x 40, between two legs, its face
+        // and two ends
+        let bead = |s: &Session, a: f64| {
+            let beads = s.weld_beads();
+            assert_eq!(beads.len(), 1);
+            let body = beads[0].body.clone();
+            let volume = body.volume_at(1e-9).unwrap();
+            assert!((volume - a * a * 40.0).abs() < 1e-3 && body.face_count() == 5 && !body.is_mesh(), "a{a}: {volume}");
+            body
+        };
+        let a3 = bead(&s, 3.0);
+        let mut edited = first.clone();
+        (edited["size"], edited["replace"]) = (json!({"a":5}), id.clone());
+        s.execute("weld.create", &edited).unwrap();
+        let a5 = bead(&s, 5.0);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(bead(&s, 3.0).same_shape(&a3), "undone: not built again");
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert!(bead(&s, 5.0).same_shape(&a5), "redone: not built again");
+    }
+    #[test]
+    fn welds_built_side_by_side_are_the_ones_built_alone_w206() {
+        let mut s = Session::default();
+        let throats = [2.0, 3.0, 4.0, 5.0];
+        for (n, a) in (0_u32..).zip(throats) {
+            let weld = crate::tests::tee_weld(&mut s, n, json!({"face":"flat","size":{"a":a}}));
+            s.execute("weld.create", &weld).unwrap();
+        }
+        // on webs 40 long: a² x 40 and five faces each, in the order of the design's welds
+        let check = |beads: &[solidcraft_doc::ModelBody]| {
+            assert_eq!(beads.len(), throats.len());
+            for (n, (bead, a)) in (1..).zip(beads.iter().zip(throats)) {
+                assert_eq!(bead.name, format!("W{n} fillet 1"));
+                let volume = bead.body.volume_at(1e-9).unwrap();
+                assert!((volume - a * a * 40.0).abs() < 1e-3 && bead.body.face_count() == 5 && !bead.body.is_mesh(), "a{a}: {volume}");
+            }
+        };
+        check(&s.weld_beads());
+        *s.weld_beads.lock().unwrap() = Default::default();
+        check(&s.weld_beads());
+        // and in the background, as an opened design's: the window thread has nothing left to mesh
+        *s.weld_beads.lock().unwrap() = Default::default();
+        let world = s.world_state().unwrap();
+        let _ = s.with_weld_beads_soon(world.clone());
+        for _ in 0..12_000 {
+            if !s.weld_beads_building() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let shown = s.with_weld_beads_soon(world.clone());
+        let beads = &shown.bodies[world.bodies.len()..];
+        assert!(beads.iter().all(solidcraft_doc::ModelBody::mesh_bounds_made));
+        check(beads);
+    }
+    #[test]
+    fn a_carried_bead_is_drawn_from_the_mesh_it_had_w206() {
+        let mut s = Session::default();
+        let weld = crate::tests::tee_weld(&mut s, 0, json!({"face":"flat","size":{"a":3}}));
+        s.execute("weld.create", &weld).unwrap();
+        let was = s.weld_beads()[0].mesh_bounds();
+        s.execute("solid.move", &json!({"bodies":["Web0"],"translate":[5,0,0]})).unwrap();
+        let bead = s.weld_beads()[0].clone();
+        assert!(bead.cached_mesh().is_some(), "carried with its mesh");
+        let now = bead.mesh_bounds();
+        assert!((now.min.x - was.min.x - 5.0).abs() < 1e-9 && (now.max.z - was.max.z).abs() < 1e-9, "{now:?} from {was:?}");
+        // the solid itself, moved: throat 3 along 40, and drawn where it is
+        let solid = bead.body.exact_bounds().unwrap();
+        assert!((solid.min.x - now.min.x).abs() < 1e-6 && (solid.max.x - now.max.x).abs() < 1e-6, "{solid:?}");
+        assert!((bead.body.volume_at(1e-9).unwrap() - 360.0).abs() < 1e-3 && bead.body.face_count() == 5 && !bead.body.is_mesh());
     }
     #[test]
     fn a_background_tab_lets_go_of_its_weld_beads_kernel_forms() {

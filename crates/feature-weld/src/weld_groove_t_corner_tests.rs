@@ -1,7 +1,7 @@
 //! T and corner joints: a beveled corner, outside and flush, and a beveled T on a through plate
 //! longer than the stem, each filled flat to its groove's closed-form volume whichever part is
-//! passed first, the parts only read, and an outer face facing into the corner and a stem
-//! standing off its through plate refused; a 135° corner, and a stem on a chamfered through
+//! passed first, the parts only read, an outer face facing into the corner refused, and a stem
+//! standing off its through plate filled over the gap, refused past what is bridged; a 135° corner, and a stem on a chamfered through
 //! plate's edge, filled; a fillet over the T's groove (Q23) as one weld, its legs past the groove
 //! or short of it, flat and convex, and a leg off its face and a fillet with no groove under it
 //! refused.
@@ -117,9 +117,18 @@ fn a_stem_flush_with_a_chamfered_edge_of_its_through_plate_is_filled() {
     }
 }
 
+/// B21-1: 1 mm off the plate the groove is the bevel's triangle, 6 x 6 / 2, and the gap under it, 6 x 1:
+/// 24 mm2 along 120. 21 mm off is past the 20 mm a groove weld bridges at most (AWS D1.1:2025 7.21.4.2).
 #[test]
-fn a_stem_standing_off_its_through_plate_is_refused() {
+fn a_stem_standing_off_its_through_plate_is_filled_over_the_gap_it_can_bridge() {
     let (through, stem, bevel) = t_joint(1.0);
+    let top = facing(&through, UP);
+    let (t, s) = (picked(&through, &top, UP), picked(&stem, &bevel, [-1.0, 0.0, 0.0]));
+    for picks in [[&s, &t], [&t, &s]] {
+        let got = volume(picks);
+        assert!((got - 24.0 * 120.0).abs() <= 1e-6 * got, "{got}");
+    }
+    let (through, stem, bevel) = t_joint(21.0);
     let top = facing(&through, UP);
     let (t, s) = (picked(&through, &top, UP), picked(&stem, &bevel, [-1.0, 0.0, 0.0]));
     assert_eq!(groove_weld([&t, &s], &flat()).unwrap_err(), GrooveRefusal::StemOffThroughPart { part: JointPart::Right });

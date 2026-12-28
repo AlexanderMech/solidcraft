@@ -127,5 +127,6 @@ fn behind(parts: &[&Body], on: [(usize, usize); 2], p: [f64; 3]) -> bool {
     };
     let (Some(n), Some(m)) = (normal(on[0]), normal(on[1])) else { return false };
     let off = Vec3::from(affine::parallelogram_point(p, n, m, 2.0 * TOUCH, 2.0 * TOUCH));
-    parts.iter().any(|part| matches!(part.classify_point(off), Ok(PointClass::Inside)))
+    let holds = |part: &Body| crate::weld_build::box_holds(part, off.into(), 1e-3);
+    parts.iter().any(|part| holds(part) && matches!(part.classify_point(off), Ok(PointClass::Inside)))
 }

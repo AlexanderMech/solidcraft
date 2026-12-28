@@ -3,15 +3,15 @@
 //! it are one part to the weld ([`as_one`]). Past a slit no wider than a gap a fillet bridges, the next
 //! part is a joint of its own ([`under`]); a part a step lower is a joint across a gap ([`over_gaps`]).
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 
 use solidcraft_kernel::api::Vec3;
 use solidcraft_kernel::{Body, BoolOp};
 
 use super::{
-    BuiltWeld, GAP_SLACK, OFF_JOINT, PICK_SNAP, Picked, TOUCH, WeldNotice, arr, build_weld, cross, crossing, dot, face_at, fillet_joints, find_joints,
-    holds, merged, on_face, picked, picked_as_saved, row_of, to_segment, vadd, vscale, vsub, vunit,
+    BuiltWeld, GAP_SLACK, OFF_JOINT, PICK_SNAP, Picked, TOUCH, WeldNotice, arr, build_weld, cross, crossing, dot, face_as_faces, face_at,
+    fillet_joints, find_joints, holds, merged, on_face, picked, picked_as_saved, row_of, to_segment, vadd, vscale, vsub, vunit,
 };
 use crate::weld::{WeldPick, WeldSettings};
 use crate::weld_fillet::{FilletNotice, FilletPick};
@@ -288,9 +288,28 @@ fn flush_pair(s: &WeldSettings, line: &[Picked], parts: &[(&str, &Body)]) -> Opt
             }
             let foot: Vec<[f64; 3]> = points.into_iter().map(arr).collect();
             let beside: Vec<usize> = (0..parts.len()).filter(|&i| i != p.part && is_near(parts[i].1, &foot)).collect();
+            // (each part's edges there read once, not again for every other part beside it)
+            let read: Vec<OnceCell<Vec<Rim>>> = beside.iter().map(|_| OnceCell::new()).collect();
+            // (only of faces the edge stands on: a wall's upright end edge, level with the ends of the floor and of a gusset,
+            // crosses the seam of those two, and made one of them their own joint was lost, W670)
+            let rims_of = |k: usize| {
+                read[k].get_or_init(|| {
+                    let mut under = rims(parts[beside[k]].1, &foot);
+                    // (nor under two walls picked with the plate they stand on, whose edge crosses the seam of their
+                    // soles: the face picked lies flat on those, and no leg lies on it there, W674)
+                    let picked_flat = |up: [f64; 3]| {
+                        let normal = parts[p.part].1.face_plane_normal(p.index).ok().flatten();
+                        !s.all_around && !p.edge && normal.is_some_and(|n| dot(n.value, up) < -SAME_WAY)
+                    };
+                    under.retain(|(up, _)| stands_on(parts[p.part].1, &faces, *up) && !picked_flat(*up));
+                    under
+                })
+            };
             for (k, &a) in beside.iter().enumerate() {
-                for &b in beside.iter().skip(k + 1).filter(|&&b| s.all_around || named(a) == named(b)) {
-                    if let Some(across) = seam_under(parts[a].1, parts[b].1, &foot) {
+                for (m, &b) in beside.iter().enumerate().skip(k + 1).filter(|&(_, &b)| s.all_around || named(a) == named(b)) {
+                    if !rims_of(k).is_empty()
+                        && let Some(across) = seam_between(rims_of(k), rims_of(m), &foot)
+                    {
                         return Some(([a, b], across));
                     }
                 }
@@ -323,11 +342,21 @@ fn seam_under(a: &Body, b: &Body, foot: &[[f64; 3]]) -> Option<[[f64; 3]; 2]> {
     if rims_a.is_empty() {
         return None;
     }
-    let rims_b = rims(b, foot);
-    for (n, [p, q]) in &rims_a {
+    // (a crown cut off level under the part that stands on it: its flat ends at that part's foot)
+    let ends_here = |(_, ends): &Rim| ends.iter().any(|p| foot.windows(2).any(|w| to_segment(*p, [w[0], w[1]]) <= TOUCH));
+    let rims_b: Vec<Rim> = rims(b, foot).into_iter().filter(|rim| !ends_here(rim)).collect();
+    seam_between(&rims_a, &rims_b, foot)
+}
+
+/// A straight edge of a flat face: the face's normal, and the edge's two ends.
+type Rim = ([f64; 3], [[f64; 3]; 2]);
+
+/// [`seam_under`] between two parts' edges as [`rims`] reads them.
+fn seam_between(rims_a: &[Rim], rims_b: &[Rim], foot: &[[f64; 3]]) -> Option<[[f64; 3]; 2]> {
+    for (n, [p, q]) in rims_a {
         let Some(u) = vunit(vsub(*q, *p)) else { continue };
         let over = cross(*n, u);
-        for (m, other) in &rims_b {
+        for (m, other) in rims_b {
             // one line, both faces' edge
             let off = |x: &[f64; 3]| {
                 let v = vsub(*x, *p);
@@ -365,7 +394,7 @@ fn seam_under(a: &Body, b: &Body, foot: &[[f64; 3]]) -> Option<[[f64; 3]; 2]> {
 
 /// The straight edges of the flat faces of `body` that all of `foot` lies near the plane of: each with its
 /// face's normal, and its two ends.
-fn rims(body: &Body, foot: &[[f64; 3]]) -> Vec<([f64; 3], [[f64; 3]; 2])> {
+fn rims(body: &Body, foot: &[[f64; 3]]) -> Vec<Rim> {
     let level: BTreeMap<u32, [f64; 3]> = (0..body.face_count())
         .filter(|&f| lies_level(body, f, foot))
         .filter_map(|f| Some((f as u32, body.face_plane_normal(f).ok().flatten()?.value)))
@@ -560,6 +589,19 @@ fn over_pieces(parts: &[(&str, &Body)], pair: [[f64; 3]; 2]) -> Option<Vec<Stret
 pub(super) fn pieces_under(parts: &[(&str, &Body)], pair: [[f64; 3]; 2]) -> Option<Vec<Picked>> {
     let all = over_pieces(parts, pair).filter(|all| all.len() > 1)?;
     Some(all.into_iter().map(|t| t.pair[1]).collect())
+}
+
+/// `line`, a fillet's one face clicked alone and put at its joint, with every piece of the face under it picked too.
+pub(super) fn with_pieces(line: Vec<Picked>, parts: &[(&str, &Body)]) -> Vec<Picked> {
+    let read = || {
+        let (wall, pair) = match line[..] {
+            [a, b] if !a.edge && !b.edge => (a, [a.at?, b.at?]),
+            [p] if !p.edge => (p, face_as_faces(&p, p.at?, parts)?),
+            _ => return None,
+        };
+        Some(std::iter::once(wall).chain(pieces_under(parts, pair)?).collect())
+    };
+    read().unwrap_or(line)
 }
 
 /// The joints of each of `sides`, round a foot and its wall first, on every piece of the face under it.

@@ -50,6 +50,28 @@ fn standing(z: f64) -> Body {
     cuboid([-4.0, -20.0, z], [4.0, 20.0, 40.0 + z])
 }
 
+/// W597: parts whose boxes stand clear of the reach are told so without the kernel, never ones that may be in it: a plate
+/// 3 mm over the base has its joints; 5.5 mm over it the kernel finds none, 7 and 500 mm over it and 100 mm beside it the
+/// boxes say so. A depth asked reaches as far as it says.
+#[test]
+fn parts_clear_of_the_reach_are_told_by_their_boxes_w597() {
+    let base = cuboid(BASE.0, BASE.1);
+    let beside = cuboid([130.0, -20.0, 0.0], [138.0, 20.0, 40.0]);
+    let sides = cuboid([-4.0, -20.0, 0.0], [4.0, 20.0, 40.0]);
+    assert!(!find_joints([&base, &standing(3.0)], DEFAULT_REACH_MM).unwrap().is_empty());
+    for (what, other, clear) in
+        [("5.5 over", standing(5.5), false), ("7 over", standing(7.0), true), ("500 over", standing(500.0), true), ("beside", beside, true)]
+    {
+        assert_eq!(out_of_reach([&base, &other], DEFAULT_REACH_MM), clear, "{what}");
+        assert!(find_joints([&base, &other], DEFAULT_REACH_MM).unwrap().is_empty(), "{what}");
+        assert!(find_joints([&other, &base], DEFAULT_REACH_MM).unwrap().is_empty(), "{what}, the other way round");
+        assert!(corners_within([&base, &other], DEFAULT_REACH_MM).unwrap().is_empty(), "{what}");
+    }
+    assert!(!out_of_reach([&base, &sides], DEFAULT_REACH_MM));
+    // (7 over the base is within a reach of 8)
+    assert!(!out_of_reach([&base, &standing(7.0)], 8.0) && !corners_within([&base, &standing(7.0)], 8.0).unwrap().is_empty());
+}
+
 #[test]
 fn a_t_joint_has_an_inside_corner_along_each_side_of_the_standing_plate() {
     let base = cuboid(BASE.0, BASE.1);

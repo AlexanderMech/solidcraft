@@ -20,7 +20,7 @@ const HAIR: f64 = 1e-4;
 
 /// The share of the kernel's own bound on a face's height a prism is made up to: past it the kernel
 /// decides, and names the height that fits.
-const BOUND_SHARE: f64 = 0.99;
+pub(super) const BOUND_SHARE: f64 = 0.99;
 
 /// How far off a joint a part is asked whether it lies beside it (mm): past [`TOUCH`], or the edge of
 /// an opening right on the joint still answers for the part.
@@ -850,7 +850,6 @@ pub(super) fn told(
         family: Family::of_weld(&s.symbol_standard, s.quality.as_deref()),
         level,
         concavity: s.tolerances.get(Deviation::Concavity.key()).copied(),
-        convexity: s.tolerances.get(Deviation::Convexity.key()).copied(),
         second: None,
     };
     let foot = FootJoint { lean, at, bodies: [0, usize::from(!one_part)], faces: [on[0].1, on[1].1] };

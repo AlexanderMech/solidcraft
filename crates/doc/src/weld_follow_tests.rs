@@ -217,7 +217,7 @@ fn a_fillet_whose_web_is_moved_off_its_plate_is_not_built() {
 }
 
 #[test]
-fn a_weld_whose_face_is_split_offers_the_pieces() {
+fn a_fillet_goes_on_beside_a_slot_that_splits_its_face() {
     let before = evaluated(tee(-4.0, 60.0)).state();
     let (named, _) = built(&fillet(&before, -4.0), &before);
     let named = saved(named);
@@ -229,18 +229,17 @@ fn a_weld_whose_face_is_split_offers_the_pieces() {
     slot["participants"] = json!([part(&before, 1).name]);
     features.push(slot);
     let after = evaluated(features).state();
-    let f = follow_weld(&named, &parts(&after));
-    match &f.status {
-        WeldStatus::Ambiguous { part: p, faces, .. } => {
-            assert_eq!(p, &part(&before, 1).name);
-            assert_eq!(faces.len(), 2, "{faces:?}");
-        }
-        other => panic!("{other:?}"),
-    }
-    // nothing built, nothing taken: the weld keeps what it saved
-    assert!(f.built.is_none());
-    assert_eq!(f.settings, named);
+    // the piece past the slot is in no corner with the web's left face: one bead, 40 x 5 x 5 / 2
+    let (kept, bead) = built(&named, &after);
+    assert!((total(&bead) - 500.0).abs() < 1e-3, "{}", total(&bead));
+    assert_eq!(kept.picks["line"].len(), 2);
 }
+
+/// The volume of `bodies` together.
+fn total(bodies: &[solidcraft_kernel::Body]) -> f64 {
+    bodies.iter().map(|b| b.volume_at(1e-9).unwrap()).sum()
+}
+
 
 #[test]
 fn a_spot_that_no_longer_fits_names_the_size_that_fits() {

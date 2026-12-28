@@ -49,10 +49,7 @@ use std::f64::consts::{SQRT_2, TAU};
 use cad_values::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 use solidcraft_geom::{PlaneGeom, Vec2Geom};
 use solidcraft_kernel::profiles;
-use solidcraft_kernel::{
-    Body, BoolOp, KernelError, PathSeg, SweepOptions, affine, extrude_planar_regions, planar_regions_boolean, plane_section_regions, revolve,
-    sweep_with, transform_matrix,
-};
+use solidcraft_kernel::{Body, BoolOp, KernelError, PathSeg, SweepOptions, affine, extrude_planar_regions, planar_regions_boolean, plane_section_regions, revolve, sweep_with, transform_matrix};
 
 /// The most layers a layout may have, and the most passes in one layer.
 pub const MAX_LAYERS: usize = 20;
@@ -254,6 +251,8 @@ enum Run {
     Straight { from: f64, to: f64, trim: Option<Box<Body>> },
     /// A whole turn about the line through `origin` along `axis` (plane coordinates).
     Ring { origin: Vec2, axis: Vec2 },
+    /// `sweep` (radians) about that line, from the plane on the way its normal points.
+    Arc { origin: Vec2, axis: Vec2, sweep: f64 },
     /// Swept along `path`, which starts in the plane and leaves it along its normal.
     Swept { path: Vec<PathSeg> },
 }
@@ -365,6 +364,18 @@ impl Section {
     #[must_use]
     pub fn placed(self, plane: Plane) -> Self {
         Self { plane, ..self }
+    }
+
+    /// This ring's section run only `sweep` (radians) round its axis, from `plane` on the way its
+    /// normal points: a length of a ring that starts there, its regions as they are in their own
+    /// coordinates (`plane` turned about the axis from the one read). Any other run is laid in `plane`.
+    #[must_use]
+    pub fn part_way(self, plane: Plane, sweep: f64) -> Self {
+        let run = match self.run {
+            Run::Ring { origin, axis } => Run::Arc { origin, axis, sweep },
+            run => run,
+        };
+        Self { plane, run, ..self }
     }
 
     /// The section of `weld`, a ring round the axis through `origin` along `axis` (coordinates
@@ -531,6 +542,7 @@ impl Section {
                 solidcraft_kernel::boolean(&long, weld, BoolOp::Intersect)?.ok_or(PassRefusal::Invalid("a pass cut away by the weld's ends"))
             }
             Run::Ring { origin, axis } => joined(revolve(&self.plane, regions, *origin, *axis, TAU)?),
+            Run::Arc { origin, axis, sweep } => joined(revolve(&self.plane, regions, *origin, *axis, *sweep)?),
             Run::Swept { path } => {
                 joined(regions.iter().map(|r| sweep_with(&self.plane, r, path, &SweepOptions::default())).collect::<std::result::Result<_, _>>()?)
             }

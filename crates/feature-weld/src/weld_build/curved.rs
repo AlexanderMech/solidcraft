@@ -176,6 +176,9 @@ impl SewnJoint {
     }
 }
 
+/// Told of tapered or rounded ends on a weld that closes on itself.
+pub(super) const NO_ENDS: &str = "This weld runs all the way round: it has no ends to taper or round.";
+
 /// The joint of a weld this builder is for: a fillet on one side along its whole joint (no
 /// intermittent lengths or From/To), along the edges picked or all
 /// around them, where an edge is curved or lies on a curved face, or all around several parts, and
@@ -771,9 +774,18 @@ pub(super) fn build(s: &WeldSettings, parts: &[(&str, &Body)], joint: &Arc<Joint
         ));
     }
     let parents: Vec<&Body> = parts.iter().map(|p| p.1).collect();
+    // (where the faces open wide a face as deep as asked would lie in a part: drawn as deep as fits, B16-9)
+    if let Finish::Concave { depth } = joint.size.finish {
+        let dip = joint.roots.iter().filter_map(|r| r.sewn.as_ref().ok()?.bead.stats.dip).fold(depth, f64::min).max(0.0);
+        if depth - dip > TOUCH {
+            notices.push(format!(
+                "A concave face {depth:.2} mm deep does not fit all along this joint: where it fits least it is laid {dip:.2} mm deep, the most that stays clear of the parts."
+            ));
+        }
+    }
     let free = ends_of(&parents, &joint.joint.roots, joint.ends, joint.begin).iter().flat_map(|ends| ends.shapes).flatten().count();
     if joint.ends != [End::Square; 2] && free == 0 {
-        notices.push("This weld runs all the way round: it has no ends to taper or round.".to_owned());
+        notices.push(NO_ENDS.to_owned());
     }
     // (round one standing part: on a frame a root also ends where another part covers it)
     let one = joint.joint.roots.windows(2).all(|w| w[0].rest == w[1].rest);

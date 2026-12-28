@@ -1114,6 +1114,7 @@ fn weld_equal_leg_hint_uses_the_parsed_number_and_hides_for_expressions() {
     }
 }
 
+
 #[test]
 fn editing_fillet_size_preserves_the_physical_weld_when_switching_dimension() {
     use solidcraft_feature_weld::symbol_drawing::Size;
@@ -1242,8 +1243,20 @@ fn weld_fillet_all_around_is_offered_and_keeps_its_side_with_no_ends() {
     );
     // #24180 W10: the ring takes From/To and intermittent lengths
     assert!(has(&closed, "extent") && has(&closed, "spans"), "{closed:?}");
+    // laid in lengths it has ends, and All around would set nothing (B13 U1, U3)
+    for (extent, spans) in [(true, false), (false, true)] {
+        (state.extent, state.spans) = (extent, spans);
+        let part = shown(&mut state);
+        assert!(has(&part, "ends") && has(&part, "last_end") && has(&part, "all_around_hint") && !has(&part, "all_around"), "{part:?}");
+    }
+    (state.extent, state.spans) = (false, false);
     assert_eq!((state.side, state.both_sides), (1, false));
     assert!(!super::sections::symbol_form::not_built(&state).iter().any(|said| said.contains("other side")), "the inside is built");
+    // a tube standing 0.5 mm off its plate: no ends and no corners either (B14 U1)
+    (state.closed_run, state.round_gap) = (false, true);
+    let off = shown(&mut state);
+    assert!(!has(&off, "ends") && !has(&off, "last_end") && !has(&off, "fillet_corners") && has(&off, "all_around"), "{off:?}");
+    state.round_gap = false;
     // all around an open joint keeps its side too, and has no ends (Test change: the side was
     // hidden and the ends shown)
     state.closed_run = false;

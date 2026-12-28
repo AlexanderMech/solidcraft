@@ -1077,6 +1077,7 @@ pub(crate) fn statuses_of(s: &Session, doc: solidcraft_doc::Document, cmd: &str)
                 number: format!("W{number}"),
                 status: WeldStatusKind::Built,
                 why: None,
+                members: Vec::new(),
                 notices: Vec::new(),
                 size: None,
                 fits_mm: None,
@@ -1095,6 +1096,7 @@ pub(crate) fn statuses_of(s: &Session, doc: solidcraft_doc::Document, cmd: &str)
                     let alone = notices.iter().find(|n| matches!(n, solidcraft_doc::weld_build::WeldNotice::SpotJoinsNothing { .. }));
                     if let Some(alone) = alone.filter(|_| !some_joined) {
                         (entry.status, entry.why) = (WeldStatusKind::Failed, alone.text());
+                        entry.members.clear();
                     }
                     entry.notices = solidcraft_doc::weld_build::in_words(&notices);
                     entry.notices.extend(spots_aside.remove(&w.id));

@@ -402,6 +402,68 @@ fn with_split(mut features: Vec<Value>, of: u64, at: [f64; 3], plane: &str) -> s
 }
 
 
+/// W643: a part cut in two by a later Split Body. The butt weld above, picked on either side of the cut at z 0, goes on
+/// over both halves of its plate, 960 mm3, and is the one weld again without the cut; so are the tee's fillet of 500 mm3,
+/// its web or its plate cut at y 0, and a spot beside the cut. Picked on one half after the cut the weld stays on it,
+/// 1 x 8 x 60 = 480 mm3, however often it is followed.
+#[test]
+fn a_weld_goes_on_over_a_split_body_w643() {
+    let halved = |mut features: Vec<Value>, of: u64, plane: &str| {
+        let body = part(&evaluated(features.clone()).state(), of).name.clone();
+        features.push(json!({"id": 3, "name": "Split", "type": "split", "body": body, "plane": {"type": "origin", "name": plane}}));
+        let state = evaluated(features).state();
+        assert_eq!(state.bodies.len(), 3);
+        state
+    };
+    let plates = || vec![boxed(1, [-40.0, -8.0, -60.0], [39.5, 8.0, 120.0]), boxed(2, [0.5, -8.0, -60.0], [39.5, 8.0, 120.0])];
+    let on = |b: &ModelBody, n: [f64; 3], p: [f64; 3]| face(b, face_at(&b.body, n, p), p);
+    let butt = |left: &ModelBody, right: &ModelBody, z: f64| {
+        let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let groove = vec![on(left, x, [-0.5, -4.0, z]), on(right, x, [0.5, -4.0, z])];
+        let area = vec![on(left, y, [-20.0, 0.0, z]), on(right, y, [20.0, 0.0, z])];
+        saved(WeldSettings {
+            weld_type: "butt".into(),
+            size: [("h".to_owned(), 1.0)].into_iter().collect(),
+            picks: [("groove".to_owned(), groove), ("area".to_owned(), area)].into_iter().collect(),
+            face: "flat".into(),
+            ..WeldSettings::default()
+        })
+    };
+    let (before, cut) = (evaluated(plates()).state(), halved(plates(), 1, "XY"));
+    for z in [20.0, -20.0] {
+        let (named, _) = built(&butt(part(&before, 1), part(&before, 2), z), &before);
+        let (now, beads) = built(&saved(named), &cut);
+        assert!(beads.len() == 1 && (total(&beads) - 960.0).abs() < 1e-3, "{z}: {}", total(&beads));
+        let (_, again) = built(&saved(now), &before);
+        assert!((total(&again) - 960.0).abs() < 1e-3, "{z}: {} without the cut", total(&again));
+    }
+    for (of, half) in [(1, part(&cut, 1)), (3, part(&cut, 3))] {
+        let z = if half.body.exact_bounds().unwrap().min.z < -1.0 { -30.0 } else { 30.0 };
+        let mut s = butt(half, part(&cut, 2), z);
+        for _ in 0..3 {
+            let (now, beads) = built(&s, &cut);
+            assert!((total(&beads) - 480.0).abs() < 1e-3, "picked on the half of {of}: {}", total(&beads));
+            s = saved(now);
+        }
+    }
+
+    let tees = || tee(-4.0, 60.0);
+    let before = evaluated(tees()).state();
+    for (how, s) in [("faces", fillet(&before, -4.0)), ("edge", foot_fillet(&before))] {
+        let (named, _) = built(&s, &before);
+        for of in [1, 2] {
+            let (_, beads) = built(&saved(named.clone()), &halved(tees(), of, "XZ"));
+            assert!((total(&beads) - 500.0).abs() < 1e-3, "{how}, the part of {of} cut: {}", total(&beads));
+        }
+    }
+    let before = evaluated(slid(0.0)).state();
+    for y in [-1.0, 1.0] {
+        let (named, spot) = built(&on_top(&before, "spot", &[("d", 5.0)], "point", &[[15.0, y, 2.5]]), &before);
+        let (_, there) = built(&saved(named), &halved(slid(0.0), 2, "XZ"));
+        assert!((total(&there) - total(&spot)).abs() < 1e-6 * total(&spot), "{y}: {} {}", total(&there), total(&spot));
+    }
+}
+
 /// An edge cut in two with the face beside it is picked on both halves; a spot keeps its place on a sheet that
 /// slides 10 mm with its top split under it, by its own edges (one of them in two pieces), not by the split line.
 #[test]

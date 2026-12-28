@@ -1320,9 +1320,9 @@ fn clear_under(pick: &GroovePick<'_>, seam: &Seam, piece: &Piece<'_>) -> Result<
     let (near, far) = if seam.normal.y > 0.0 { (y + gap, y + MARK_HEIGHT) } else { (y - gap, y - MARK_HEIGHT) };
     // a part whose box ends short of the mark's space is clear of it (a plain plate's underside)
     let b = pick.part.exact_bounds()?;
-    let mut levels = [b.min.x, b.max.x]
-        .into_iter()
-        .flat_map(|x| [b.min.y, b.max.y].into_iter().flat_map(move |y| [b.min.z, b.max.z].map(|z| [x, y, z])).map(|p| piece.in_frame(p).y));
+    let mut levels = [b.min.x, b.max.x].into_iter().flat_map(|x| {
+        [b.min.y, b.max.y].into_iter().flat_map(move |y| [b.min.z, b.max.z].map(|z| [x, y, z])).map(|p| piece.in_frame(p).y)
+    });
     if levels.all(|v| if seam.normal.y > 0.0 { v <= near } else { v >= near }) {
         return Ok(true);
     }

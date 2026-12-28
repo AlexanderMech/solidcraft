@@ -3464,8 +3464,8 @@ pub fn joints_found_between(
         let (at, normal, _) = plane.is_planar();
         let (from, to) = ((start - at).dot(normal), (end - at).dot(normal));
         let one_side = from * to > 0.0 && from.abs().min(to.abs()) > off;
-        let climbs =
-            from.abs().max(to.abs()) > off && (from - to).abs() >= 0.25 * start.distance(end);
+        let climbs = from.abs().max(to.abs()) > off
+            && (from - to).abs() >= 0.25 * start.distance(end);
         Ok(one_side || climbs)
     };
     for (on, face, (other, other_face)) in [(a, f, (b, g)), (b, g, (a, f))] {
@@ -4312,6 +4312,9 @@ fn turned_gap(a: &Profile, b: &Profile) -> Option<f64> {
     Some(a.root.distance(b.root).max(section) + rounding)
 }
 
+/// The cuts at the start and the end of one joint's bead, and how far it is carried on for each.
+type WallCuts = [Option<(WallCut, f64)>; 2];
+
 /// Per joint, for its start and its end, the cut that ends its bead along the side of the part it
 /// crosses there ([`side_cut`]) and how far the bead is carried on past the joint for it. None for
 /// an end no span of `spans` reaches, one with a shape of its own (`ends`), and one joined at a corner
@@ -4330,7 +4333,7 @@ fn side_cuts(
     spans: &[Vec<BeadSpan>],
     ends: [BeadEnd; 2],
     square: &[[bool; 2]],
-) -> Result<Vec<[Option<(WallCut, f64)>; 2]>> {
+) -> Result<Vec<WallCuts>> {
     let mut found = Vec::with_capacity(joints.len());
     for (i, (joint, size)) in joints.iter().zip(sizes).enumerate() {
         let along = spans_of(spans, i);
@@ -5399,10 +5402,10 @@ pub fn corner_between(
     below_resolution(second.legs, joint_b.resolution(parts)?)?;
     // flat beside two halves: two flat halves; an arc beside them has no halves to pair with
     let faces = match (first.face, second.face) {
-        (BeadFace::Halves(a), BeadFace::Arc(b)) if b == 0.0 => {
+        (BeadFace::Halves(a), BeadFace::Arc(0.0)) => {
             [BeadFace::Halves(a), BeadFace::Halves([0.0; 2])]
         }
-        (BeadFace::Arc(a), BeadFace::Halves(b)) if a == 0.0 => {
+        (BeadFace::Arc(0.0), BeadFace::Halves(b)) => {
             [BeadFace::Halves([0.0; 2]), BeadFace::Halves(b)]
         }
         (BeadFace::Halves(_), BeadFace::Arc(_)) | (BeadFace::Arc(_), BeadFace::Halves(_)) => {
@@ -5566,9 +5569,7 @@ fn kept_with_gaps<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        keeps_material, kept_with_gaps, overlap_in_part, turned_gap, Profile, Rod, WallCut,
-    };
+    use super::{keeps_material, kept_with_gaps, overlap_in_part, turned_gap, Profile, Rod, WallCut};
 
     /// A gap is told only between stretches that are kept: an end facing a stretch that is no
     /// joint is where the bead stops (`CodeRabbit` on #29090).

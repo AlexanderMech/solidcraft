@@ -44,6 +44,7 @@ impl Bend {
     fn tight(&self, size: FilletSize, face: FilletFace) -> bool {
         self.legs(size, face)[0] >= self.ring.radius
     }
+
 }
 
 /// The bend whose inside `pick` names, read off the one edge there. `None` for any other joint, a hole

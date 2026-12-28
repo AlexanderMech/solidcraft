@@ -118,7 +118,9 @@ fn left(pick: &FilletPick, parts: &[(&str, &Body)], reach: f64, closes: bool) ->
         if opening[start] || (closes && !opening.contains(&true)) {
             return None;
         }
-        let ends_near = |j: usize, k: usize, by: f64| edges[j].2.iter().any(|&p| edges[k].2.iter().any(|&q| dot(vsub(p, q), vsub(p, q)) <= by * by));
+        let ends_near = |j: usize, k: usize, by: f64| {
+            edges[j].2.iter().any(|&p| edges[k].2.iter().any(|&q| dot(vsub(p, q), vsub(p, q)) <= by * by))
+        };
         let meet = |j: usize, k: usize| edges[j].0 == edges[k].0 && ends_near(j, k, SAME.sqrt());
         // on from the picked side, round its corners and along the same side past an opening: what
         // lies behind an opening (a box section's bore) is not reached

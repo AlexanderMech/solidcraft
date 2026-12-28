@@ -251,7 +251,7 @@ impl Under {
                 let far = |w: &P3| dot(*w, *w).sqrt();
                 // touching the skin under the cell's nearest corners
                 let nearest = across.iter().map(far).fold(f64::INFINITY, f64::min);
-                let near = across.iter().filter(|w| far(*w) <= nearest + 2.0 * slack).filter_map(|w| vunit(*w));
+                let near = across.iter().filter(|w| far(w) <= nearest + 2.0 * slack).filter_map(|w| vunit(*w));
                 let Some(out) = vunit(near.fold([0.0; 3], vadd)) else { return false };
                 across.iter().all(|w| dot(*w, out) >= radius - slack)
             })

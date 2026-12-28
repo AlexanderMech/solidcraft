@@ -1899,7 +1899,7 @@ mod tests {
         // k360: a point under the bulge, over the loose box, is not clear of the body
         let query = crate::query::brep::BrepQuery::of_brep(&b);
         for (z, clear) in [(0.5, false), (3.0, true)] {
-            let at = crate::math::Point3::new(0.5, 0.5, z);
+            let at = Point3::new(0.5, 0.5, z);
             assert_eq!(
                 query.is_clear_of(&k, &mut b, at, 0.0).unwrap(),
                 clear,

@@ -57,9 +57,18 @@ pub(super) fn tries(
         FilletSize::Throat(a) => ((a + dip) / half, Box::new(move |leg| (leg * half - dip) / a)),
     };
     let fits = |k: &f64| *k > 0.0 && *k < 1.0;
-    let rooms = picks.iter().filter_map(|pick| leg_room(pick, parts, size, face)).map(|room| room.share);
-    let end = rooms.chain(told.map(&share)).chain(bends.iter().copied().filter(|_| swept).reduce(f64::max)).filter(fits).reduce(f64::min);
-    let mut steps: Vec<f64> = end.into_iter().flat_map(|k| [k, UNDER * k]).chain([0.75, LEAST]).collect();
+    let room = picks.iter().filter_map(|pick| leg_room(pick, parts, size, face)).map(|room| room.share).reduce(f64::min);
+    // (the kernel's search stops up to END_FIT, its own fit tolerance, short of an edge it cannot prove a toe to
+    // lie right on: the leg it names there is the edge's, which builds a hair shorter and is told in full)
+    let legs = |k: f64| match size {
+        FilletSize::Legs([z1, z2]) => [k * z1, k * z2],
+        FilletSize::Throat(a) => [(k * a + dip) / half; 2],
+    };
+    let at_edge = told.zip(room).is_some_and(|(leg, k): (f64, f64)| legs(k).iter().any(|own| (own - leg).abs() <= 1.1 * END_FIT));
+    let named = told.map(&share);
+    let limit = named.filter(|_| !at_edge);
+    let end = room.into_iter().chain(limit).chain(bends.iter().copied().filter(|_| swept).reduce(f64::max)).filter(fits).reduce(f64::min);
+    let mut steps: Vec<f64> = end.into_iter().chain(named).flat_map(|k| [k, UNDER * k]).chain([0.75, LEAST]).collect();
     steps.extend(bends);
     // (a sheet's thickness is read to a hundredth: the least it may be too)
     steps.extend(sheet.into_iter().flat_map(|t| [share(t), share(t - 0.5 * END_FIT)]));

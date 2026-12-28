@@ -242,12 +242,13 @@ fn a_slot_s_cap_lacks_no_trim_curve_and_each_is_flat() {
         assert_eq!(cap.edge_list().len(), 5);
         for eu in edgeuses(&cap, None).unwrap() {
             let (trim, _) = uv_trim_curve(&cap, eu).unwrap();
-            assert_eq!(trim.map(|c| c.dim()), Some(2), "{eu:?}");
+            assert_eq!(trim.map(solidcore::curve::curve::Curve::dim), Some(2), "{eu:?}");
         }
         Ok(())
     })
     .unwrap();
 }
+
 
 /// A slot 14 wide with its end centres 30 apart whose round ends are cut out of whole circles that start
 /// 35.13 degrees round, not at a quarter point: each arc ends with a weight of 0.85992, and one end is

@@ -1,5 +1,7 @@
-//! Grooves that run round an axis, told from what they were taken for: a bevel larger than its part's
-//! end read as one of the part's two sides (B22-3, B22-7).
+//! Grooves that run round an axis, told from what they were taken for: a disc or a pipe flush in a
+//! bevelled hole read as a tab in a slot and filled as a plain ring through both parts (B22-1), a
+//! pipe's end read as the groove's wall (B22-2), and a bevel larger than its part's end read as one of
+//! the part's two sides (B22-3, B22-7).
 
 use solidcraft_kernel::{Body, FaceSurface, face_surface};
 

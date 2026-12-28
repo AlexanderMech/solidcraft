@@ -185,7 +185,13 @@ const OFF_EDGE: f64 = 0.05;
 ///
 /// # Errors
 /// The kernel's failure reading the faces.
-pub fn tab_in_slot_by_edge(edge_part: &Body, edge_faces: &[usize], points: &[Vec3], q: [f64; 3], other: &Body) -> Result<Option<(TabInSlot, bool)>> {
+pub fn tab_in_slot_by_edge(
+    edge_part: &Body,
+    edge_faces: &[usize],
+    points: &[Vec3],
+    q: [f64; 3],
+    other: &Body,
+) -> Result<Option<(TabInSlot, bool)>> {
     let zone = zone()?;
     // (another tab's slot that cannot be read from here does not hide the one clicked)
     let mut failed = None;

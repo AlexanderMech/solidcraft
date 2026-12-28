@@ -371,7 +371,7 @@ pub(crate) fn seg(piece: &AxialPiece, at: &impl Fn([f64; 3]) -> Vec2) -> Option<
         AxialPiece::Line { start, end } => Some(Seg2::Line { a: at(start), b: at(end) }),
         AxialPiece::Arc { centre, start, end } => {
             let (c, s, e) = (at(centre), at(start), at(end));
-            let radius = ((s.x - c.x) * (s.x - c.x) + (s.y - c.y) * (s.y - c.y)).sqrt();
+            let radius = cad_geom::vec_geom::Vec2Geom::length(s - c);
             let start = affine::counterclockwise_sweep(c, Vec2::new(c.x + 1.0, c.y), s)?;
             let sweep = affine::counterclockwise_sweep(c, s, e)?;
             Some(Seg2::Arc { center: c, radius, start, sweep })

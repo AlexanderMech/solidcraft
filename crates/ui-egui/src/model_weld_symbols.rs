@@ -93,7 +93,7 @@ pub(crate) struct Shown {
     back_run_after: bool,
     /// Where it stands now; None: its joint is no longer found between its parts.
     place: Option<Stand>,
-    /// The weld's type (`ui.weld.type.<type>` names it).
+    /// The weld's type, or its weld-on part (`ui.weld.type.<this>` names it).
     weld_type: String,
     /// How its face is finished after welding, by its saved name.
     finishing: Option<String>,
@@ -283,8 +283,7 @@ fn tie_parts<'a>(record: &WeldRecord, all: &[(&'a str, &'a Body)]) -> Vec<(&'a s
 /// of them to find, on the window thread. (One alone, and one the kernel fails on, is [`tie_of`]'s.)
 fn find_ties(welds: &[WeldRecord], all: &[(&str, &Body)]) {
     let drawn = |r: &&WeldRecord| !r.symbol_deleted && (r.symbol.is_some() || r.settings.symbol().is_ok());
-    let missing: Vec<_> =
-        welds.iter().filter(drawn).map(|r| (r, tie_parts(r, all))).filter(|(r, parts)| kept_tie(r, parts).is_none()).collect();
+    let missing: Vec<_> = welds.iter().filter(drawn).map(|r| (r, tie_parts(r, all))).filter(|(r, parts)| kept_tie(r, parts).is_none()).collect();
     if missing.len() < 2 {
         return;
     }
@@ -342,8 +341,7 @@ fn keep_course(record: &WeldRecord, parts: &[(&str, &Body)], course: Option<Arc<
 /// Read the courses of the welds whose arrow the user slid that are not kept, several at a time, as [`find_ties`] does.
 fn find_courses(welds: &[WeldRecord], all: &[(&str, &Body)]) {
     let slid = |r: &&WeldRecord| r.symbol_place.is_some_and(|place| place.along.is_some());
-    let missing: Vec<_> =
-        welds.iter().filter(slid).map(|r| (r, tie_parts(r, all))).filter(|(r, parts)| kept_course(r, parts).is_none()).collect();
+    let missing: Vec<_> = welds.iter().filter(slid).map(|r| (r, tie_parts(r, all))).filter(|(r, parts)| kept_course(r, parts).is_none()).collect();
     if missing.len() < 2 {
         return;
     }
@@ -455,7 +453,9 @@ pub(crate) fn worked(app: &SolveApp) -> Arc<Vec<Shown>> {
     let doc = &app.session.doc;
     let state = model_now(app);
     let key = (Arc::downgrade(doc), Arc::downgrade(&state), (app.session.weld_beads_told(), dragged(app)));
-    if let Some(hit) = WORKED.with(|c| c.borrow().as_ref().filter(|(d, s, told, _)| d.ptr_eq(&key.0) && s.ptr_eq(&key.1) && *told == key.2).map(|(.., w)| w.clone())) {
+    if let Some(hit) =
+        WORKED.with(|c| c.borrow().as_ref().filter(|(d, s, told, _)| d.ptr_eq(&key.0) && s.ptr_eq(&key.1) && *told == key.2).map(|(.., w)| w.clone()))
+    {
         return hit;
     }
     // The parts as they are placed now, every one as the bead build takes them.
@@ -530,7 +530,7 @@ pub(crate) fn worked(app: &SolveApp) -> Arc<Vec<Shown>> {
                 convention,
                 back_run_after: record.settings.back_run_after,
                 place,
-                weld_type: record.settings.weld_type.clone(),
+                weld_type: record.settings.kind_id().to_owned(),
                 finishing: record.settings.finishing.clone(),
                 suppressed: record.suppressed,
                 spots,
@@ -941,9 +941,7 @@ pub(crate) fn draw(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         };
         // each spot its own symbol, unless the weld labels its row once (its spot sides counted)
         let grouped = [&symbol.arrow_side, &symbol.other_side].into_iter().flatten().any(|s| s.kind.is_spot() && s.intermittent.is_some());
-        let places_of = |w: &Shown| -> Vec<Stand> {
-            if w.spots.len() > 1 && !grouped { w.spots.clone() } else { w.place.into_iter().collect() }
-        };
+        let places_of = |w: &Shown| -> Vec<Stand> { if w.spots.len() > 1 && !grouped { w.spots.clone() } else { w.place.into_iter().collect() } };
         let mut places = places_of(w);
         // one symbol with an arrow to each (W51): to its own spots, and to the welds joined to it
         let others: Vec<&Shown> = joined.iter().filter(|(id, _)| *id == w.id).map(|(_, other)| *other).collect();

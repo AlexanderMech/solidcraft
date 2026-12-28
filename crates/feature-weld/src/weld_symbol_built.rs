@@ -820,7 +820,8 @@ impl WeldSettings {
             // (the circle is a continuous weld's: 4.5.3)
             symbol.all_round = false;
             let sides = [&mut symbol.arrow_side, &mut symbol.other_side].into_iter().flatten();
-            for side in sides.filter(|side| matches!(side.kind, Kind::Stud | Kind::Plug | Kind::ResistanceSeam)) {
+            // (a stud weld's own sign, or a weld nut's or screw's: W207)
+            for side in sides.filter(|side| self.weld_type == "stud" || matches!(side.kind, Kind::Stud | Kind::Plug | Kind::ResistanceSeam)) {
                 if side.kind == Kind::ResistanceSeam {
                     (side.kind, side.length_mm) = (Kind::ResistanceSpot, None);
                 }
@@ -1025,6 +1026,9 @@ impl WeldSettings {
         let mut corner: Option<String> = None;
         for notice in notices {
             let Some(mut text) = notice.text() else { continue };
+            if matches!(notice, WeldNotice::Stud(_) | WeldNotice::StudLeftOut { .. }) {
+                text = self.told_of_part(&text);
+            }
             if one_side && matches!(notice, WeldNotice::OtherSideNotBuilt { .. }) {
                 text.push_str(" The symbol shows the arrow side only.");
             }
@@ -1076,13 +1080,17 @@ impl WeldSettings {
                     (WeldNotice::PenetrationHeld { .. } | WeldNotice::FlareDepth { .. }, _) => format!("{text} {shows}"),
                     (_, [asked, now]) if asked == now => text,
                     (WeldNotice::SizeReduced { .. }, [Some(asked), Some(now)]) if alike && on_some => {
-                        format!("The size asked ({asked}) is too large for some of the weld's joints: they are drawn with {now}, the largest that fits. {shows}")
+                        format!(
+                            "The size asked ({asked}) is too large for some of the weld's joints: they are drawn with {now}, the largest that fits. {shows}"
+                        )
                     }
                     (WeldNotice::SizeReduced { .. }, [Some(asked), Some(now)]) if alike => {
                         format!("The size asked ({asked}) is too large here: the weld is drawn with {now}, the largest that fits. {shows}")
                     }
                     (WeldNotice::SizeReduced { .. }, [Some(asked), Some(now)]) => {
-                        format!("The size asked on the {side} ({asked}) is too large here: its bead is drawn with {now}, the largest that fits.{whole} {shows}")
+                        format!(
+                            "The size asked on the {side} ({asked}) is too large here: its bead is drawn with {now}, the largest that fits.{whole} {shows}"
+                        )
                     }
                     (WeldNotice::LegCapped { .. }, [Some(asked), Some(now)]) => format!("{text} Size asked: {asked}; drawn: {now}.{whole} {shows}"),
                     _ => text,
@@ -1097,9 +1105,9 @@ impl WeldSettings {
                             let code = if on_some { "size_too_large_some" } else { "size_too_large" };
                             Some(vec![sentence(code, vec![("asked", asked.clone()), ("now", now.clone())]), symbol()])
                         }
-                        (WeldNotice::LegCapped { .. }, [Some(asked), Some(now)]) if asked != now => notice.told_in_preview().map(|first| {
-                            vec![first, sentence("size_drawn", vec![("asked", asked.clone()), ("now", now.clone())]), symbol()]
-                        }),
+                        (WeldNotice::LegCapped { .. }, [Some(asked), Some(now)]) if asked != now => notice
+                            .told_in_preview()
+                            .map(|first| vec![first, sentence("size_drawn", vec![("asked", asked.clone()), ("now", now.clone())]), symbol()]),
                         _ => notice.told_in_preview().map(|first| vec![first]),
                     };
                     told_as.extend(parts.map(|parts| (text.clone(), parts)));

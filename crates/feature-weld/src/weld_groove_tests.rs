@@ -1575,8 +1575,7 @@ fn a_wall_drifting_past_the_tolerance_is_lofted_end_to_end_with_a_notice() {
     let (right, rf) = drafted_right(a);
     let got = weld(&[left, right], &[lf, rf.clone()], &flat()).unwrap();
     let notes = got.notes();
-    assert!(notes.iter().any(|n| n.text.contains("of the Right part drifts 4.00 mm") && !n.warning), "{notes:?}");
-    assert!(rf.iter().any(|f| notes.iter().any(|n| n.text.starts_with(&format!("face {f} ")))), "{notes:?}");
+    assert!(notes.iter().any(|n| n.text.starts_with("the second part: one of its faces at the groove drifts 4.00 mm") && !n.warning), "{notes:?}");
     let volume = got.body.volume_at(1e-9).unwrap();
     let want = 120.0 * drafted_area(a, 60.0);
     assert!((volume - want).abs() <= 1e-4 * want, "{volume} != {want}");

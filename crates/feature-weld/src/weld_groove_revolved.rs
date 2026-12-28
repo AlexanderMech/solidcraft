@@ -25,6 +25,8 @@
 
 use std::f64::consts::TAU;
 
+use cad_geom::blended_curve;
+use cad_geom::fold::{Fold, way_off};
 use cad_values::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 use solidcraft_kernel::{
     AxialPiece, Body, BoolOp, ChannelFill, CommonAxis, Contour, FaceSurface, FillOptions, KernelError, affine, boolean, common_axis, edge_circle, face_surface,
@@ -35,6 +37,10 @@ use crate::weld_groove::{
     ALLOWANCE, Chain, DRIFT, GroovePick, GrooveRefusal, JointPart, MARK_HEIGHT, Seam, TFillet, WeldNote, apart, chain, ends, fill_from_root, lowest,
     near, reversed, run_section, stem_first, walls_at_gap, wedge_fill, weld_note, zone_tolerance,
 };
+use crate::weld_build::{TOUCH, toe_runs};
+use crate::weld_groove_broken::{Axis, Broken, Cuts};
+use crate::weld_mitre::RUN_OUT_LIFT;
+use crate::weld_tolerance::butt_gap_past;
 
 /// Why a groove round an axis is refused.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

@@ -547,7 +547,7 @@ const ENDS_TOO_LONG: &str = "a span shorter than its two ends need";
 type LaidGroup = ([End; 2], Vec<[f64; 2]>, Stretches);
 
 /// Told where [`shaped_or_square`] shaped the ends of a length within what there is of it.
-const ENDS_SHORTENED: &str = "Lengths too short for whole tapered or rounded ends at this size: their ends are shorter and meet in the middle.";
+pub(crate) const ENDS_SHORTENED: &str = "Lengths too short for whole tapered or rounded ends at this size: their ends are shorter and meet in the middle.";
 /// Told where it left them square.
 const ENDS_SQUARED: &str = "Lengths too short for their tapered or rounded ends are built with square ends.";
 
@@ -771,6 +771,7 @@ pub fn fillet_weld(weld: &FilletWeld) -> Result<Fillet> {
         let tee = range.iter().any(|a| outside(FILLET_T_DEGREES, a.to_degrees())) && run_is_tee(weld.part, run);
         let beta = run.faces.and_then(|[f, g]| tube_beta(weld.part, f, weld.part, g));
         angles.push(JointAngle { angle, range, joint, tee, beta });
+        notices.extend(run_thinner(weld.part, run, face, joint, [angle, range[1]]));
         if let Some((at, faces)) = run_sides(weld.part, run) {
             sides.push(JointSides { joint, angle, at, faces });
         }
@@ -2246,6 +2247,25 @@ fn aws_min_leg(t: f64) -> f64 {
 /// mm). A weld the drawing builds out to full throat is not told apart.
 pub(crate) fn aws_edge_leg(t: f64) -> f64 {
     if t < 6.0 { t } else { t - 1.6 }
+}
+
+/// What is told of joint `joint`, whose legs are a throat's where its faces are `angle` apart (radians), at the place
+/// they open widest, `most`: the legs stay, the throat is less there (W598). `None` for a weld sized by its legs.
+fn thinner_along(size: Size, face: BeadFace, joint: usize, angle: f64, (most, at): (f64, [f64; 3])) -> Option<FilletNotice> {
+    let Size::Throat(asked) = size else { return None };
+    let (legs, _) = bead::legs_and_throat(size, angle, face)?;
+    let (_, throat) = bead::legs_and_throat(Size::Legs(legs), most, face)?;
+    (asked - throat > crate::weld_build::GAP_SLACK).then_some(FilletNotice::ThroatThinner { joint, throat, asked, at })
+}
+
+/// [`thinner_along`] for the bead `run` of `part`, its faces `angle` apart at its middle and `widest` at most. Not past
+/// the angle a fillet runs to: the bead stops there, which is told.
+fn run_thinner(part: &Body, run: &Run, face: BeadFace, joint: usize, [angle, widest]: [f64; 2]) -> Option<FilletNotice> {
+    if !matches!(run.size, Size::Throat(_)) || widest <= angle || widest.to_degrees() > MAX_TUBE_FILLET_DEGREES + ANGLE_SLACK {
+        return None;
+    }
+    let range = bead::angle_range(part, run.edge, run.faces).ok()?;
+    thinner_along(run.size, face, joint, angle, range.most)
 }
 
 /// The size notices of each joint in `sides`, once per joint ([`FilletNotice::ThroatUnderMinimum`]
@@ -3734,6 +3754,18 @@ mod tests {
                 if (beta - 0.5).abs() < 1e-9 && *limit == MAX_FILLET_BETA && *source == TUBE_FILLET_BETA)),
             "{square:?}"
         );
+    }
+
+    /// W598: a throat of 3 has legs of 3 root 2 at a right angle; where the faces open to 110 degrees those leave
+    /// 3 root 2 cos 55 = 2.4335. Nothing is told where they close, nor of a weld sized by its legs.
+    #[test]
+    fn a_throat_is_less_where_the_legs_stay_in_a_wider_corner_w598() {
+        let right = std::f64::consts::FRAC_PI_2;
+        let told = |size: Size, degrees: f64| thinner_along(size, BeadFace::Arc(0.0), 2, right, (degrees.to_radians(), [1.0, 2.0, 3.0]));
+        let Some(FilletNotice::ThroatThinner { joint: 2, throat, asked, at }) = told(Size::Throat(3.0), 110.0) else { panic!("not told") };
+        assert!((throat - 2.4335).abs() < 1e-4 && asked == 3.0 && at == [1.0, 2.0, 3.0], "{throat}");
+        assert!(told(Size::Throat(3.0), 90.0).is_none() && told(Size::Throat(3.0), 70.0).is_none());
+        assert!(told(Size::Legs([3.0 * std::f64::consts::SQRT_2; 2]), 110.0).is_none());
     }
 
     /// A branch a quarter of the main's diameter leaning 50 degrees from it: the plane of the

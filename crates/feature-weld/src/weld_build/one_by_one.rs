@@ -25,6 +25,10 @@ pub(super) fn mended(
     if s.weld_type != "fillet" || s.all_around || s.stretch.is_some() || whole.as_ref().is_ok_and(|(built, _)| done(built)) {
         return whole;
     }
+    // (lengths that all lie over an opening of the joint: on a piece of it alone they would lie elsewhere)
+    if matches!(&whole, Err(WeldBuildRefusal::Fillet(why)) if openings::over_opening(why)) {
+        return whole;
+    }
     let Some((joints, unread)) = each(s, parts) else { return whole };
     let nameless = joints.iter().filter(|joint| joint.is_none()).count();
     if let Ok((built, _)) = &whole

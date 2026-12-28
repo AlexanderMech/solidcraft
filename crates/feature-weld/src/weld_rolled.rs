@@ -2,8 +2,12 @@
 //! part of a plain tube wall in a plain column, one boolean each. Cut from the part's own face (its
 //! footprint, thickened, then a cut per zone) they took some twenty, half of them on fitted faces.
 
-use solidcraft_kernel::Body;
+use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+
+use cad_geom::taper::{Course, Taper};
+use solidcraft_kernel::api::Vec3;
 use solidcraft_kernel::profiles::{self, ProfileCurve as Curve, ProfileRefused};
+use solidcraft_kernel::{Body, BoolOp, FaceSurface, KernelError, affine, boolean, face_surface, loft_regions};
 
 use crate::weld_seam::{add, len, scale, sub};
 use crate::weld_tack::SQUARE;
@@ -82,4 +86,86 @@ pub(crate) fn turned(
     let line = |start, end| Curve::Line { start, end };
     let (a, b, c, d) = (p(inner, low), p(outer, low), p(outer, high), p(inner, high));
     profiles::revolve_curves(&[line(a, b), line(b, c), line(c, d), line(d, a)], at, axis, angle, true, None)
+}
+
+/// The closed outline through `corners`.
+pub(crate) fn outline(corners: &[Vec3]) -> Vec<Curve> {
+    let next = corners.iter().cycle().skip(1);
+    corners.iter().zip(next).map(|(&start, &end)| Curve::Line { start: start.into(), end: end.into() }).collect()
+}
+
+/// The band `h` thick on the cone's wall `wall`, on the side `away` (unit) looks to, `span` across the run `course` from `p` on it, square
+/// at its ends: turned about the axis along a level run, and along the wall the part of a plain shell in a plain column; in one that turns
+/// with the run where it climbs askew.
+pub(crate) fn band_on_cone(wall: &Taper, p: [f64; 3], away: [f64; 3], h: f64, span: [f64; 2], course: Course) -> Result<Body, KernelError> {
+    let none = || KernelError::Failed("a band on a cone's own axis".to_owned());
+    let on: Vec3 = p.into();
+    let (Some(way), Some(out), Some(end)) = (wall.way(on), wall.out(on), wall.ends(on, course)) else { return Err(none()) };
+    let off = if dot(out.into(), away) > 0.0 { [0.0, h] } else { [-h, 0.0] };
+    let (at, axis, from): ([f64; 3], [f64; 3], f64) = (wall.foot(on).into(), wall.axis.into(), wall.along(on));
+    let refused = |e: ProfileRefused| KernelError::Failed(e.to_string());
+    if let Course::Round(angle) = course {
+        let across = outline(&wall.band(way, span.map(|s| from + s), off));
+        return profiles::revolve_curves(&across, at, scale(axis, angle.signum()), angle.abs(), true, None).map_err(refused);
+    }
+    // the half of the shell the band is on, on past both its ends; and the column of the band's own outline over it
+    let far = span[0].abs().max(span[1].abs());
+    let (low, high) = (from.min(wall.along(end)), from.max(wall.along(end)));
+    if far > FRAC_1_SQRT_2 * wall.round(on).min(wall.round(end)) {
+        return Err(KernelError::Failed("a seam too wide for how its cone curves".to_owned()));
+    }
+    let shell = |side: Vec3, turn: f64| {
+        let across = outline(&wall.band(side, [(low - far - h).max(0.5 * low), high + far + h], off));
+        profiles::revolve_curves(&across, at, axis, turn, true, None).map_err(refused)
+    };
+    let empty = || KernelError::Failed("a band that came out empty".to_owned());
+    let Course::Along(length) = course else {
+        // (all round the wall, the shell's own seam on the far side)
+        let middle = wall.ends(on, course.part(0.5)).and_then(|p| wall.way(p)).ok_or_else(none)?;
+        let column = loft_regions(&wall.column(on, course, span, far + 2.0 * h).ok_or_else(none)?)?;
+        return boolean(&shell(middle * -1.0, TAU)?, &column, BoolOp::Intersect)?.ok_or_else(empty);
+    };
+    let half = shell(cross(way.into(), axis).into(), PI)?;
+    let along = scale(sub(end.into(), p), 1.0 / length.abs());
+    let left = cross(along, out.into());
+    let corner = |[s, z]: [f64; 2]| Vec3::from(add(p, add(scale(left, s), scale(out.into(), z))));
+    let tall = far + 2.0 * h;
+    let column = [[span[0], -tall], [span[1], -tall], [span[1], tall], [span[0], tall]].map(corner);
+    let column = profiles::extrude_curves(&outline(&column), along, length.abs(), true).map_err(refused)?;
+    boolean(&half, &column, BoolOp::Intersect)?.ok_or_else(empty)
+}
+
+/// What fills the outer side of the corner at `p` between two runs of [`band_on_cone`], `r` out to each side, that meet there on `wall`: the
+/// layer `h` thick over it within a slice of a round column, from the end of the one before to the start of the one after. `None` where
+/// they run on the same way.
+pub(crate) fn corner_on_cone(wall: &Taper, p: [f64; 3], away: [f64; 3], [h, r]: [f64; 2], [before, after]: [Course; 2]) -> Result<Option<Body>, KernelError> {
+    let none = || KernelError::Failed("a corner on a cone's own axis".to_owned());
+    let refused = |e: ProfileRefused| KernelError::Failed(e.to_string());
+    let on: Vec3 = p.into();
+    let (Some(way), Some(out), Some(turn), Some(dir)) = (wall.way(on), wall.out(on), wall.corner(on, before, after), wall.sets_off(on, before)) else {
+        return Err(none());
+    };
+    if turn.abs() < 1e-6 {
+        return Ok(None);
+    }
+    let out: [f64; 3] = out.into();
+    let left = cross(out, dir.into());
+    // a left turn opens on the right, a right turn on the left
+    let (side, about) = if turn > 0.0 { (scale(left, -1.0), out) } else { (left, scale(out, -1.0)) };
+    let tall = r + 2.0 * h;
+    let corner = |[s, z]: [f64; 2]| Vec3::from(add(p, add(scale(side, s), scale(out, z))));
+    let slice = profiles::revolve_curves(&outline(&[[0.0, -tall], [r, -tall], [r, tall], [0.0, tall]].map(corner)), p, about, turn.abs(), true, None);
+    let (axis, along) = (wall.axis.into(), wall.along(on));
+    let off = if dot(out, away) > 0.0 { [0.0, h] } else { [-h, 0.0] };
+    let across = outline(&wall.band(cross(way.into(), axis).into(), [(along - r - h).max(0.5 * along), along + r + h], off));
+    let half = profiles::revolve_curves(&across, wall.foot(on).into(), axis, PI, true, None).map_err(refused)?;
+    boolean(&half, &slice.map_err(refused)?, BoolOp::Intersect)
+}
+
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    affine::distance_along([0.0; 3], a, b)
+}
+
+pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }

@@ -553,7 +553,8 @@ pub(crate) fn moved(wall: &[Seg2], up: Vec2) -> Vec<Seg2> {
         .map(|&seg| match seg {
             Seg2::Line { a, b } => Seg2::Line { a: a + up, b: b + up },
             Seg2::Arc { center, radius, start, sweep } => Seg2::Arc { center: center + up, radius, start, sweep },
-            other => other,
+            // (a blended face's cubics: left where they were, they tore the outline open, W590)
+            other => other.map_controls(|p| p + up),
         })
         .collect()
 }

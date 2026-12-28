@@ -1104,6 +1104,7 @@ mod weld_tests {
             symbol_place: None,
             suppressed: false,
             symbol_deleted: false,
+            review: None,
         });
         s.execute("sheet.unfold", &json!({"body": sheet})).unwrap();
         let r = s.execute("weld.status", &json!({})).unwrap();

@@ -336,6 +336,64 @@ fn a_fillet_goes_on_past_a_cut_through_its_joint() {
 }
 
 
+
+/// W34: an arch on a plate, its feet 20 x 20: the weld lies under both, 2 x 163.232 mm3 (one post's, by hand in
+/// `weld_interface_tests.rs`). The arch is then cut in two between its legs, the left one keeping its name. Clicked on
+/// the front both legs share the weld goes on under both (W643), on the outer side of the right one under that one alone.
+/// Clicked on the left leg's outer side it goes on there, and tells that the right foot has no weld now, which went untold;
+/// one made after the cut tells nothing.
+#[test]
+fn a_contact_surface_weld_never_goes_on_under_another_foot_w623() {
+    let mut features = vec![boxed(1, [-60.0, -30.0, 0.0], [120.0, 60.0, 8.0]), boxed(2, [-30.0, -10.0, 8.0], [60.0, 20.0, 50.0])];
+    let arch = part(&evaluated(features.clone()).state(), 2).name.clone();
+    let mut gap = boxed(3, [-10.0, -11.0, 7.0], [20.0, 22.0, 41.0]);
+    (gap["operation"], gap["participants"]) = (json!("cut"), json!([arch]));
+    features.push(gap);
+    let before = evaluated(features.clone()).state();
+    let middle = json!({"type": "origin", "name": "YZ"});
+    features.push(json!({"id": 4, "name": "Split", "type": "split", "body": arch, "plane": middle, "keep_name_at": [-20.0, 0.0, 20.0]}));
+    let split = evaluated(features).state();
+    let off = part(&split, 4).name.clone();
+    let on = |of: u64, n: [f64; 3], p: [f64; 3]| face(part(&before, of), face_at(&part(&before, of).body, n, p), p);
+    for side in [-1.0, 1.0] {
+        for (n, p) in [([1.0, 0.0, 0.0], [30.0 * side, 0.0, 20.0]), ([0.0, 1.0, 0.0], [20.0 * side, -10.0, 20.0])] {
+            let s = WeldSettings {
+                weld_type: "interface".into(),
+                size: Default::default(),
+                picks: [("area".to_owned(), vec![on(2, n, p), on(1, UP, [0.0, 20.0, 8.0])])].into_iter().collect(),
+                ..WeldSettings::default()
+            };
+            let (named, whole) = built(&saved(s), &before);
+            assert!((total(&whole) - 326.464).abs() < 1e-3, "{p:?}: {}", total(&whole));
+            let both = n[1] != 0.0;
+            let told = |s: &WeldSettings| {
+                let f = follow_weld(s, &parts(&split));
+                let built = f.built.unwrap_or_else(|| panic!("{p:?}: {:?}", f.status));
+                let want = if both { 326.464 } else { 163.232 };
+                assert!((total(&built.bodies) - want).abs() < 1e-3, "{p:?}: {}", total(&built.bodies));
+                let on_its_side = |b: &solidcraft_kernel::Body| b.exact_bounds().is_ok_and(|r| (r.min.x + r.max.x) * side > 0.0);
+                assert!(both || built.bodies.iter().all(on_its_side), "{p:?}: under the foot clicked");
+                let said =
+                    built.notices.iter().filter_map(|n| n.text()).filter(|text| text.contains("Cut off this weld's part")).collect::<Vec<_>>();
+                (saved(f.settings), said)
+            };
+            if side < 0.0 && !both {
+                // (told at every rebuild, not once)
+                let (again, said) = told(&saved(named.clone()));
+                assert!(matches!(&said[..], [one] if one.contains(&format!("`{off}`"))), "{p:?}: {said:?}");
+                assert_eq!(told(&again).1.len(), 1, "{p:?}");
+                let late = WeldSettings { cut_off: None, ..named };
+                let (late, said) = told(&late);
+                assert!(said.is_empty() && late.cut_off == Some(1), "{p:?}: made after the cut: {said:?}, {:?}", late.cut_off);
+                assert!(told(&late).1.is_empty(), "{p:?}");
+            } else {
+                let (again, said) = told(&saved(named));
+                assert!(said.is_empty() && told(&again).1.is_empty(), "{p:?}: {said:?}");
+            }
+        }
+    }
+}
+
 /// `features` with feature 3, a Split Face of the face of part `of` at `at` by the origin plane `plane`.
 fn with_split(mut features: Vec<Value>, of: u64, at: [f64; 3], plane: &str) -> std::sync::Arc<ModelState> {
     let body = part(&evaluated(features.clone()).state(), of).name.clone();

@@ -65,6 +65,27 @@ fn the_arrow_lands_along_the_joint_and_the_elbow_sits_in_the_joint_s_frame() {
     assert_eq!(point.resolve(&Placement { along: Some(0.9), offset: None }).arrow, [1.0, 2.0, 3.0]);
 }
 
+/// W34: the arrow of a weld over a contact area lands on its rim, never on the hidden face: under the tee's plate
+/// (8 x 40, on the base's top) in the middle of a long side of its foot; on two round bars end to end on their ring.
+#[test]
+fn a_contact_surface_weld_is_tied_at_its_rim() {
+    let on = |part: &str| pick(None, Some([0.0; 3]), Some(part), Some(0));
+    let weld = WeldSettings {
+        weld_type: "interface".into(),
+        size: Default::default(),
+        picks: [("area".to_owned(), vec![on("base"), on("plate")])].into_iter().collect(),
+        ..Default::default()
+    };
+    let (base, plate) = tee();
+    let tie = tie_of(&weld, &base, &plate).unwrap();
+    let [x, y, z] = tie.resolve(&Placement::default()).arrow;
+    assert!((x.abs() - 4.0).abs() < 1e-6 && y.abs() < 1e-6 && z.abs() < 1e-6, "{tie:?}");
+    let bar = |z: f64| solidcraft_kernel::cylinder([0.0, 0.0, z].into(), [0.0, 0.0, 1.0].into(), 10.0, 50.0).unwrap();
+    let tie = tie_of(&weld, &bar(-50.0), &bar(0.0)).unwrap();
+    let [x, y, z] = tie.resolve(&Placement::default()).arrow;
+    assert!(((x * x + y * y).sqrt() - 10.0).abs() < 1e-6 && z.abs() < 1e-6, "{tie:?}");
+}
+
 #[test]
 fn hostile_ties_and_placements_are_refused_and_a_default_saves_nothing() {
     assert_eq!(Tie::new([[0.0; 3]; 2], [0.0; 3]), None);

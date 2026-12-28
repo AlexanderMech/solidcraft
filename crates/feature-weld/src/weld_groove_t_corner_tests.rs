@@ -436,7 +436,10 @@ fn a_fillet_leg_that_leaves_the_through_face_only_at_its_end_is_refused() {
 /// CodeRabbit on #24129: a stem whose bevel drifts about 4 mm over the 120 (it runs
 /// `x + y = 8 / cos a + z tan a`, `tan a = -1/30`), its side and the through plate straight: the
 /// joint's direction comes from the side and the plate, the bevel is read as drifting past
-/// [`DRIFT`], and both the groove and a fillet over it are refused naming the bevel.
+/// [`DRIFT`], and the groove follows it (W25): triangles `b` up the stem, 8 and `8 - 4 cos a` at its ends, and `b / cos a` along the plate, so
+/// `120 / 6 (b1² + b1 b2 + b2²) / cos a`, 2241.96 mm³. A fillet over it with legs of 10 lies on it all along, 10 × 10 / 2 × 120 =
+/// 6000 mm³ more; one of 8 meets the bevel's own toe on the way (8 up at one end, 4.002 at the other): 8 × 8 / 2 × 120 =
+/// 3840 more, one body (N3), and refused with blended toes, naming the bevel. Blended toes on the groove's own face, 1 high and run out 1, build too, with more metal than its flat face.
 #[test]
 fn a_stem_bevel_drifting_past_the_tolerance_is_refused_with_or_without_a_fillet() {
     let from = Plane { origin: Vec3::new(0.0, 0.0, -40.0), ..Plane::XY };

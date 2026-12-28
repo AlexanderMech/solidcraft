@@ -28629,6 +28629,20 @@ fn a_bevel_groove_with_an_added_fillet_builds_the_fillet_on_it_addedfillet() {
     let want = (10.0 * 11.917_535_9 / 2.0 + leg * leg / 2.0) * 120.0;
     let v = bead.volume_at(1e-9).unwrap();
     assert!((v - want).abs() <= 1e-6 * want, "{v} against {want}");
+    // W25, W642: depths asked along it, 3 at its start and 6 from 100 on: filled whole all the same, and only that told
+    let mut deep = s;
+    deep.penetration = "partial".into();
+    deep.size.insert("s".into(), 3.0);
+    deep.depths = [(0.0, 3.0), (100.0, 6.0)].map(|(at, depth)| crate::weld::DepthAt { at, depth }).to_vec();
+    let got = build_weld(&deep, &[("stem", &stem), ("base", &base)]).unwrap_or_else(|e| panic!("depths: {e}"));
+    let v = volume_of(&got.bodies);
+    assert!((v - want).abs() <= 1e-6 * want, "depths: {v} against {want}");
+    let told = |words: &str| got.notices.iter().any(|n| matches!(n, WeldNotice::Groove(n) if n.text.contains(words)));
+    assert!(told("the depths set along the joint are not laid") && !told("the depth changes"), "{:?}", got.notices);
+    assert!(!got.notices.contains(&WeldNotice::DepthMayChange), "{:?}", got.notices);
+    // (once: not beside w642's word on a single depth)
+    let whole = got.notices.iter().filter_map(WeldNotice::text).filter(|t| t.contains("filled whole under it")).count();
+    assert_eq!(whole, 1, "{:?}", got.notices);
 }
 
 /// B21-U6: a T's bevel groove with Blended toes, refused as "a butt joint" only. The face is the quarter of an ellipse (H128)
@@ -34865,7 +34879,13 @@ fn touching_plates_take_the_face_the_root_bead_and_the_depth_asked_w451() {
         build_weld(&s, &[("a", &a), ("b", &b)])
     };
     let convex = 279.5595;
-    let cases: [(&str, Edit, &[f64], [f64; 2]); 9] = [
+    // (W25: depths along the joint are not drawn there either, and the weld builds)
+    let deepens: Edit = |s| {
+        (s.face, s.penetration) = ("flat".into(), "partial".into());
+        s.depths = [(0.0, 1.0), (100.0, 2.0)].map(|(at, depth)| crate::weld::DepthAt { at, depth }).to_vec();
+    };
+    let cases: [(&str, Edit, &[f64], [f64; 2]); 10] = [
+        ("depths 1 to 2", deepens, &[60.0], [3.0, 3.2]),
         ("flat", |s| s.face = "flat".into(), &[60.0, 60.0], [-0.2, 3.2]),
         ("convex", |s| s.face = "convex".into(), &[convex, 60.0], [-0.2, 4.0]),
         ("blended", |s| s.blend_toes = true, &[427.14, 60.0], [-0.2, 4.0]),
@@ -34884,6 +34904,9 @@ fn touching_plates_take_the_face_the_root_bead_and_the_depth_asked_w451() {
         assert!(!got.notices.iter().any(|n| matches!(n, WeldNotice::OtherSideNotBuilt { .. })), "{what}: {:?}", got.notices);
         assert!(!got.notices.iter().any(|n| matches!(n, WeldNotice::RootBead { .. })), "{what}: {:?}", got.notices);
         assert!(got.notices.iter().any(|n| matches!(n, WeldNotice::NoHollow { .. })), "{what}: Concave is greyed");
+        let told = got.notices.iter().any(|n| matches!(n, WeldNotice::Groove(n) if n.text.contains("depth changes along the joint")));
+        assert_eq!(told, what == "depths 1 to 2", "{what}: {:?}", got.notices);
+        assert!(!got.notices.contains(&WeldNotice::DepthMayChange), "{what}: no depth is drawn");
     }
     let stepped = weld(0.5, |s| s.face = "convex".into()).unwrap();
     let v = stepped.bodies[0].volume_at(1e-9).unwrap();

@@ -108,6 +108,34 @@ fn past_the_standard_s_limit_the_gap_is_refused_naming_how_far_to_close_it() {
     assert!(matches!(weld(&p, &joint(&p, 6.0), &aws()), Err(FilletRefusal::GapPastStandard { limit, .. }) if limit == 5.0));
 }
 
+/// ISO 5817:2023 row 3.2 goes by the thinner part: a sheet 2 thick and 40 long, lapped 0.5 over a 5 mm plate and welded on
+/// its end with legs of 1.5 (a = 1.0607), is in the row up to 3 mm: at level C 0.3 + 0.1 a = 0.4061 passes, up to level D's
+/// 0.5 + 0.1 a = 0.6061. So 0.5 is told and both legs grow to 2: 2 x 2 / 2 x 40 = 80 mm3; at 0.7 it is refused. By the
+/// sheet's length, 40, both built untold (0.5 + 0.2 a = 0.7121).
+#[test]
+fn a_thin_sheet_welded_on_its_end_takes_iso_s_row_for_thin_sheets_l4() {
+    let lap = |gap: f64| [cuboid([-50.0, -30.0, -5.0], [30.0, 30.0, 0.0]), cuboid([-40.0, -20.0, gap], [0.0, 20.0, gap + 2.0])];
+    let laid = |p: &[Body; 2]| {
+        let ahead = |j: &FoundJoint| {
+            let rising = j.faces[1];
+            rising.part == 1 && p[1].face_plane_normal(rising.face).unwrap().is_some_and(|n| n.value[0] > 0.5)
+        };
+        let joint = find_joints([&p[0], &p[1]], 1.0).unwrap().into_iter().find(ahead).unwrap();
+        fillet_weld_between([&p[0], &p[1]], &joint, 1.5, &flat(), &iso(), Level::C)
+    };
+    let throat = 1.5 / SQRT_2;
+    let built = laid(&lap(0.5)).unwrap();
+    check(&built, 2.0, "0.5 off");
+    assert!(
+        matches!(built.notices.as_slice(), [FilletNotice::Gap { largest, band, .. }]
+            if (largest - 0.5).abs() < 1e-6 && (band - (0.3 + 0.1 * throat)).abs() < 1e-9),
+        "{:?}",
+        built.notices
+    );
+    let refused = laid(&lap(0.7));
+    assert!(matches!(refused, Err(FilletRefusal::GapPastStandard { limit, .. }) if (limit - (0.5 + 0.1 * throat)).abs() < 1e-9), "{refused:?}");
+}
+
 /// A face of its own on each half, on legs grown from 6 to 8 by a gap of 2: flat beside the base, convex 1 high
 /// beside the plate. 32 mm2 and the segment 1 high over half the chord, 4 root 2 (R 4.5): 3.86390, along 40.
 #[test]

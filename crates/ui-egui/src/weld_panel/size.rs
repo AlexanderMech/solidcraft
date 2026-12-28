@@ -399,6 +399,7 @@ pub(super) fn show(host: &mut impl ToolBody, state: &mut WeldPanelState, event: 
                 }
             }
             WeldType::Butt => {
+                depths(sink, state);
                 render(
                     sink,
                     [Field::hint("groove_from_parts", "The bead fills the groove as the plates are modelled: bevel the plates to change its shape.")],

@@ -96,6 +96,7 @@ mod toe_runs;
 #[cfg(test)]
 pub(crate) use contact::boundary_points;
 pub use contact::{WeldEdit, WeldTask, build_weld_with, curved_joint_ends, curved_joint_roots, fillet_joint_roots};
+pub(crate) use float_fill::in_halves;
 pub use foot_picks::{chain_face_picks, open_edges};
 
 pub(crate) use side_foot::as_edges;
@@ -5976,9 +5977,6 @@ const BLEND_NOT_BUILT: WeldBuildRefusal = WeldBuildRefusal::NotBuiltYet(
     "blended toes on a fillet along a curved joint or round a bend or corner, with shaped ends or a face on each half, or with no room beside either toe to run out on",
 );
 
-/// The refusal of a fillet with a face on each half where only the gap builder fits its joint.
-const HALVES_APART: WeldBuildRefusal = WeldBuildRefusal::NotBuiltYet("a face set on each half, across a gap between two parts");
-
 /// How many picks of the fillet `s` are of a kind it does not read (a gap face in `groove`, a hole in
 /// `hole`: SY26).
 fn other_kinds(s: &WeldSettings) -> usize {
@@ -6139,7 +6137,7 @@ fn fillet_side_built(
     {
         let pair = [parts[a].1, parts[b].1];
         let joint = crate::weld_joints::joint_of(s, pair, DEFAULT_REACH_MM)?.ok_or(STRETCH_GONE)?;
-        let legs = apart_legs(pair, &joint, size, face).ok_or(STRETCH_GONE)?;
+        let legs = apart_legs(pair, &joint, size, (face, second_face)).ok_or(STRETCH_GONE)?;
         return fillet_apart(s, parts, &order, &joint, legs, level, row.as_ref(), start, second);
     }
     // a straight corner of two flat faces, a round part standing on a flat one, a flat face
@@ -6958,12 +6956,6 @@ fn fillet_side_built(
             if row.is_some() {
                 return Err(WeldBuildRefusal::NotBuiltYet("intermittent lengths on a fillet across a gap between two parts"));
             }
-            if second_face.is_some() {
-                return Err(HALVES_APART);
-            }
-            if matches!(size, FilletSize::Legs([z1, z2]) if z1 != z2) {
-                return Err(e.into());
-            }
             // (each joint picked on all its stretches, where an opening cuts it, B14-4)
             let mut chosen: Vec<FoundJoint> = Vec::new();
             let mut stops = Vec::new();
@@ -6976,13 +6968,16 @@ fn fillet_side_built(
                 chosen.extend(stretches);
             }
             let Some(legs) =
-                chosen.iter().map(|j| apart_legs(pair, j, size, face)).collect::<Option<Vec<f64>>>().and_then(|l| l.into_iter().reduce(f64::min))
+                chosen.iter().map(|j| apart_legs(pair, j, size, (face, second_face))).collect::<Option<Vec<f64>>>().and_then(|l| l.into_iter().reduce(f64::min))
             else {
                 return Err(e.into());
             };
-            let options = FillOptions { run_out: None, face: contour(s), second_face: None, depth: None };
+            let mut legs = legs_by_part(size, legs, asked.first(), &order, parts);
+            let halves = second_face.map(|second| (first_part(asked.first(), &order, parts), [face, second]));
+            let own = if halves.is_some() { Contour::Flat } else { contour(s) };
+            let options = FillOptions { run_out, face: own, second_face: None, depth: None };
             let mut notices = stops;
-            let mut made = fillet_weld_between_joints(pair, &chosen, legs, &options, s, level);
+            let mut made = fillet_weld_between_joints_shaped(pair, &chosen, legs, &options, halves, s, level, ends);
             // a leg past the edge of its face (a sunk plate shows less of its side): built with the
             // legs that end on it, the user told, as along one joint ([`fillet_apart`])
             if let Err(crate::weld_fillet_apart::FilletRefusal::LegPastFace { part, fits: Some(fits), .. }) = made
@@ -7091,10 +7086,7 @@ fn fillet_side_built(
                 }
                 return Err(e.into());
             };
-            if second_face.is_some() {
-                return Err(HALVES_APART);
-            }
-            let Some(legs) = apart_legs(pair, joint, size, face) else {
+            let Some(legs) = apart_legs(pair, joint, size, (face, second_face)) else {
                 return Err(e.into());
             };
             let stretches = openings::mates(&joints, joint);
@@ -7258,6 +7250,12 @@ fn apart_legs(pair: [&Body; 2], joint: &FoundJoint, size: FilletSize, (face, sec
             if half < 1e-6 {
                 return None;
             }
+            if let Some(second) = second {
+                // (a half too high or deep is told by the builder, at the legs it lays)
+                let angle = 2.0 * half.min(1.0).det_acos();
+                let faces = float_fill::halves_that_fit(size, angle, [face, second], &mut Vec::new());
+                return lying::legs_of_halves(size, angle, faces).map(|[leg, _]| leg);
+            }
             let dip = if let FilletFace::Concave { depth } = face { depth } else { 0.0 };
             Some((a + dip) / half)
         }
@@ -7322,7 +7320,14 @@ fn fillet_apart_along(
         [a, b, ..] => [parts[*a].1, parts[*b].1],
         _ => return Err(WeldBuildRefusal::Picks("a fillet across a gap needs two parts")),
     };
-    let options = FillOptions { run_out: None, face: contour(s), second_face: None, depth: None };
+    let joints = fillet_joints(&picked(s, "line", parts)?, parts).0;
+    let legs = legs_by_part(fillet_size(s)?, legs, joints.first(), order, parts);
+    let (face, second_face) = fillet_faces(s);
+    let halves = second_face.map(|second| (first_part(joints.first(), order, parts), [face, second]));
+    let own = if halves.is_some() { Contour::Flat } else { contour(s) };
+    let run_out = s.blend_toes.then(|| s.overlap.unwrap_or(BLEND_OVERLAP));
+    let shapes = if s.all_around { [End::Square; 2] } else { end_shapes(s) };
+    let options = FillOptions { run_out, face: own, second_face: None, depth: None };
     // a convex face too high for a sharp corner's narrow face: built at the height that fits, the
     // user told (Q135)
     use crate::weld_fillet_apart::FilletRefusal as Apart;

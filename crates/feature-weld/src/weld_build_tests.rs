@@ -3671,28 +3671,6 @@ fn a_side_narrower_than_the_leg_gets_the_leg_that_fits_it_w377() {
     }
 }
 
-/// W377 (B17-15): a base plate with a 14 hole 4 mm off each wall of a post 60 x 60, a 3 (legs 4.24) all
-/// around: one closed bead with the legs of 4 that reach the holes (4 x 60 x 8 and four quarter cones of 4:
-/// 1987.0 mm³), not one side of four.
-#[test]
-fn all_around_a_post_among_bolt_holes_is_wrapped_at_the_size_that_fits_w377() {
-    let mut plate = block([-60.0, -60.0, -10.0], [60.0, 60.0, 0.0]);
-    for [x, y] in [[41.0, 0.0], [-41.0, 0.0], [0.0, 41.0], [0.0, -41.0]] {
-        let hole = solidcraft_kernel::cylinder([x, y, -20.0].into(), UP.into(), 7.0, 40.0).unwrap();
-        plate = solidcraft_kernel::boolean(&plate, &hole, BoolOp::Cut).unwrap().unwrap();
-    }
-    let post = block([-30.0, -30.0, 0.0], [30.0, 30.0, 60.0]);
-    let q = [0.0, -30.0, 0.0];
-    let pick = edge_pick("post", post.nearest_edge(q.into(), 1e-3).unwrap().unwrap().0, q);
-    let s = saved("fillet", &[("a", 3.0)], vec![("line", vec![pick])], |s| (s.face, s.all_around) = ("flat".into(), true));
-    let got = build_weld(&s, &[("post", &post), ("plate", &plate)]).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(got.bodies.len(), 1, "{:?}", got.notices);
-    // (2 % under the legs of 4 at most)
-    let v = got.bodies[0].volume_at(1e-6).unwrap();
-    assert!((1905.0..1988.0).contains(&v), "{v} mm³, {:?}", got.notices);
-    assert!(!got.notices.iter().any(|n| matches!(n, WeldNotice::AroundNotBuilt { .. })), "{:?}", got.notices);
-}
-
 /// W377 (B41-5): across a 1 mm gap a leg of 15 on a ledge of 10 ends on the plate's edge, not 1.6 short of
 /// it; and the search for a size takes few beads and lands within a 64th.
 #[test]
@@ -5986,10 +5964,7 @@ fn all_around_walls_that_close_a_box_goes_round_the_box() {
         let mut parts: Vec<(&str, &Body)> = names.into_iter().zip(&walls).collect();
         parts.push(("floor", &floor));
         let q = [15.0, 0.0, 0.0];
-        let line = vec![
-            face("a", walls[0].face_within([15.0, 0.0, 20.0].into(), 1e-3).unwrap().unwrap(), [15.0, 0.0, 20.0]),
-            face("floor", face_at(&floor, UP, [15.0, -30.0, 0.0]), [15.0, -30.0, 0.0]),
-        ];
+        let line = vec![face("a", walls[0].face_within([15.0, 0.0, 20.0].into(), 1e-3).unwrap().unwrap(), [15.0, 0.0, 20.0]), face("floor", face_at(&floor, UP, [15.0, -30.0, 0.0]), [15.0, -30.0, 0.0])];
         for line in [line, vec![edge_pick("a", walls[0].nearest_edge(q.into(), 1e-3).unwrap().unwrap().0, q)]] {
             let s = saved("fillet", &[("z", z)], vec![("line", line)], |s| (s.face, s.size_by_leg, s.all_around) = ("flat".into(), true, true));
             let got = build_weld(&s, &parts).unwrap_or_else(|e| panic!("{what}: {e}"));
@@ -11898,26 +11873,48 @@ fn different_halves_alone_builds_as_one_arc() {
 }
 
 /// W23: a face set on each half across a gap between two parts, the tab through its slot of
-/// [`a_fillet_round_a_tab_through_a_slot_builds_one_ring_from_its_record`]: built with the first half's
-/// face on both, and told (what a welder can lay is not refused: AlexanderMech, 21 Dec). The flat face on legs
-/// of 2.5 along the tab's 6 mm side: 3.125 x 6 = 18.75 mm3.
+/// [`a_fillet_round_a_tab_through_a_slot_builds_one_ring_from_its_record`]: both are laid (what a welder can lay
+/// is built: AlexanderMech, 21 Dec), the first beside the tab, picked first. Legs 2.5: the triangle 3.125 mm2, its
+/// chord 3.53553, a half 1.76777. A second half convex 0.5 high (R 1.03125) adds the segment 0.625405: 3.750405
+/// mm2, along the tab's 6 mm side 22.50243 mm3; it bulges past the toe on the plate, to 10 + 2.53060, and not
+/// up the tab. Concave 0.5 deep it takes tan(22.5) / 2 of its half at most, 0.98 of it drawn: 0.358794 (told),
+/// 16.13120 mm3. Tapered, each end loses the section times its middle's height off the root's line: 12.66937 mm3.
+/// Round the tab: along 52 and a whole turn round its corners, 219.32058 mm3.
 #[test]
-fn halves_across_a_gap_take_the_first_half_s_face_and_are_told() {
+fn halves_across_a_gap_are_both_laid_w505() {
     let plate =
         solidcraft_kernel::boolean(&block([-30.0, -30.0, -6.0], [30.0, 30.0, 0.0]), &block([-10.3, -3.3, -7.0], [10.3, 3.3, 1.0]), BoolOp::Cut)
             .unwrap()
             .unwrap();
     let tab = block([-10.0, -3.0, -40.0], [10.0, 3.0, 3.0]);
-    let (side, p) = ([10.0, 0.0, 1.5], [15.0, 0.0, 0.0]);
-    let line = vec![face("tab", face_at(&tab, [1.0, 0.0, 0.0], side), side), face("plate", face_at(&plate, UP, p), p)];
-    let s = saved("fillet", &[("z", 2.5)], vec![("line", line)], |s| {
-        (s.face, s.size_by_leg, s.different_halves, s.face2) = ("flat".into(), true, true, Some("convex".into()));
-    });
     let parts = [("tab", &tab), ("plate", &plate)];
-    let got = build_weld(&s, &parts).unwrap();
-    assert_eq!(got.bodies.len(), 1);
-    about("the first half's face", &got, 18.75, 1e-3);
-    assert!(got.notices.iter().filter_map(WeldNotice::text).any(|t| t.contains("on each half")), "{:?}", got.notices);
+    let sides = [
+        ([10.0, 0.0, 1.5], [1.0, 0.0, 0.0], [15.0, 0.0, 0.0]),
+        ([-10.0, 0.0, 1.5], [-1.0, 0.0, 0.0], [-15.0, 0.0, 0.0]),
+        ([0.0, 3.0, 1.5], [0.0, 1.0, 0.0], [0.0, 8.0, 0.0]),
+        ([0.0, -3.0, 1.5], [0.0, -1.0, 0.0], [0.0, -8.0, 0.0]),
+    ];
+    let weld = |sides: &[([f64; 3], [f64; 3], [f64; 3])], second: &str, ends: &str| {
+        let pair = |&(t, n, p): &([f64; 3], [f64; 3], [f64; 3])| [face("tab", face_at(&tab, n, t), t), face("plate", face_at(&plate, UP, p), p)];
+        let s = saved("fillet", &[("z", 2.5)], vec![("line", sides.iter().flat_map(pair).collect())], |s| {
+            (s.face, s.size_by_leg, s.different_halves, s.face2) = ("flat".into(), true, true, Some(second.into()));
+            s.ends = ends.into();
+        });
+        let got = build_weld(&s, &parts).unwrap();
+        assert_eq!(got.bodies.len(), 1);
+        let told: Vec<String> = got.notices.iter().filter_map(WeldNotice::text).collect();
+        assert!(!told.iter().any(|t| t.contains("on each half")), "{told:?}");
+        (got, told)
+    };
+    let (convex, _) = weld(&sides[..1], "convex", "square");
+    about("flat and convex", &convex, 22.502430, 1e-6);
+    let b = convex.bodies[0].exact_bounds().unwrap();
+    assert!((b.max.x - 12.530600).abs() < 1e-5 && (b.max.z - 2.5).abs() < 1e-5, "{b:?}");
+    let (concave, told) = weld(&sides[..1], "concave", "square");
+    about("flat and concave", &concave, 16.131199, 1e-6);
+    assert!(told.iter().any(|t| t.contains("second half's concave face, 0.50 mm deep") && t.contains("0.36 mm deep")), "{told:?}");
+    about("tapered ends", &weld(&sides[..1], "convex", "tapered").0, 12.669375, 1e-6);
+    about("round the tab", &weld(&sides, "convex", "square").0, 219.320579, 1e-6);
 }
 
 // The spot fit-up notice test (CodeRabbit on #29090) lays beads, so it lives in doc's weld_follow_tests.

@@ -306,6 +306,26 @@ mod tests {
         s.execute("weld.edit", &json!({"ids": ids, "fit": true})).unwrap();
         assert_eq!((throats(&s), s.undo.len()), (vec![2.0, 4.0], undo + 1), "nothing left to take over");
     }
+    /// H66: a density in kg/m³ by number or expression, taken off again, for several welds; none that is no density.
+    #[test]
+    fn weld_edit_sets_the_density_h66() {
+        let mut s = Session::default();
+        let ids: Vec<u64> = (0..2)
+            .map(|n| {
+                let p = crate::tests::tee_weld(&mut s, n, json!({}));
+                s.execute("weld.create", &p).unwrap()["id"].as_u64().unwrap()
+            })
+            .collect();
+        let own = |s: &Session| s.doc.welds.iter().map(|w| w.settings.density).collect::<Vec<_>>();
+        s.execute("weld.edit", &json!({"ids": ids, "set": {"density": "7800 + 50"}})).unwrap();
+        assert_eq!(own(&s), [Some(7850.0); 2]);
+        for wrong in [json!(0), json!("steel"), json!({"a": 1})] {
+            assert!(s.execute("weld.edit", &json!({"ids": ids, "set": {"density": wrong}})).is_err(), "{wrong}");
+        }
+        s.execute("weld.edit", &json!({"ids": [ids[0]], "set": {"density": null}})).unwrap();
+        s.execute("weld.edit", &json!({"ids": [ids[1]], "clear": ["density"]})).unwrap();
+        assert_eq!(own(&s), [None; 2]);
+    }
     /// H9 (W65): a throat of 4 and a leg of 6 both to a throat of 5, in one step; a size one of them has not, lengths one of
     /// them is not laid in and a finish taken off change neither; of the lengths only the one given changes.
     #[test]
@@ -1518,6 +1538,90 @@ mod tests {
         }
     }
 
+    /// W89: a tack 10 long at a sketch's point goes with it from x = 10 to 40, its bead from 5 before the point; one at a point
+    /// drawn in space stands there. A spot on two sheets goes with its point from x = 60 to 70, and is edited from there.
+    #[test]
+    fn tacks_and_spots_go_with_their_sketch_point_w933b() {
+        let mut s = Session::default();
+        let run = |s: &mut Session, id: &str, p: serde_json::Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+        for (name, z) in [("Low", -2), ("Top", -1)] {
+            run(&mut s, "solid.box", json!({"length":80,"width":40,"height":1,"corner":[0,0,z],"operation":"new","body_name":name}));
+        }
+        let sketch = run(&mut s, "sketch.create", json!({"plane":"XY"}))["sketch"].as_u64().unwrap();
+        run(&mut s, "sketch.point", json!({"point":[10,20],"id":"tack"}));
+        run(&mut s, "sketch.point", json!({"point":[60,20],"id":"spot"}));
+        run(&mut s, "sketch.finish", json!({}));
+        let space = run(&mut s, "sketch.create3d", json!({}))["sketch"].as_u64().unwrap();
+        run(&mut s, "sketch.point3d", json!({"point":[10,30,5]}));
+        run(&mut s, "sketch.finish", json!({}));
+        let tack = |sketch: u64, p: [f64; 3]| json!({"weld_type":"tack","tack_mode":"points","size":{"l":10},"path":{"sketch":sketch},"picks":{"point":[{"point":p}]}});
+        run(&mut s, "weld.create", tack(sketch, [10.0, 20.0, 0.0]));
+        run(&mut s, "weld.create", tack(space, [10.0, 30.0, 5.0]));
+        run(&mut s, "weld.create", json!({"weld_type":"spot","size":{"d":5},"picks":{"point":[{"point":[60,20,0]}]}}));
+        let lows = |s: &Session| -> Vec<[f64; 2]> {
+            let shown = s.with_weld_beads(s.world_state().unwrap());
+            let low = |n: u32| {
+                let beads = shown.bodies.iter().filter(|b| b.name.starts_with(&format!("W{n} "))).map(|b| b.body.exact_bounds().unwrap().min);
+                beads.fold([f64::INFINITY; 2], |low, p| [low[0].min(p.x), low[1].min(p.z)])
+            };
+            s.doc.welds.iter().map(|w| low(w.number)).collect()
+        };
+        let near = |got: [f64; 2], x: f64, z: f64| (got[0] - x).abs() < 1e-3 && got[1] > z - 1e-3;
+        let before = lows(&s);
+        assert!(near(before[0], 5.0, 0.0) && near(before[1], 5.0, 5.0), "{before:?}");
+        run(&mut s, "sketch.edit", json!({"sketch":sketch}));
+        run(&mut s, "sketch.drag", json!({"entity":"tack","from":[10,20],"to":[40,20]}));
+        run(&mut s, "sketch.drag", json!({"entity":"spot","from":[60,20],"to":[70,20]}));
+        run(&mut s, "sketch.finish", json!({}));
+        let after = lows(&s);
+        assert!(near(after[0], 35.0, 0.0) && near(after[1], 5.0, 5.0), "{after:?}");
+        assert!((after[2][0] - before[2][0] - 10.0).abs() < 1e-3, "the spot: {before:?} {after:?}");
+        let (now, gone) = s.weld_to_edit(s.doc.welds[2].id).unwrap();
+        let at = now.picks["point"][0].point.unwrap();
+        assert!(gone.is_empty() && (at[0] - 70.0).abs() < 1e-3 && (at[1] - 20.0).abs() < 1e-3, "{at:?}");
+    }
+
+    /// W89: one weld of two tacks 10 long at points of two sketches: one on XY stands up from z = 0, the other's sketch is on XZ, and it
+    /// stands out from y = 0 to one side, its middle at the height of its point. The corners of a seam on two sheets go with their
+    /// sketch points, 60 along x to 70.
+    #[test]
+    fn tacks_in_two_planes_and_seam_corners_at_sketch_points_w979zzm() {
+        let mut s = Session::default();
+        let run = |s: &mut Session, id: &str, p: serde_json::Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+        let flat = run(&mut s, "sketch.create", json!({"plane":"XY"}))["sketch"].as_u64().unwrap();
+        run(&mut s, "sketch.point", json!({"point":[10,20],"id":"low"}));
+        run(&mut s, "sketch.point", json!({"point":[20,30],"id":"from"}));
+        run(&mut s, "sketch.point", json!({"point":[60,30],"id":"to"}));
+        run(&mut s, "sketch.finish", json!({}));
+        let upright = run(&mut s, "sketch.create", json!({"plane":"XZ"}))["sketch"].as_u64().unwrap();
+        run(&mut s, "sketch.point", json!({"point":[60,30],"id":"high"}));
+        run(&mut s, "sketch.finish", json!({}));
+        let high = solidcraft_doc::construct::sketch_point_position(&s.world_state().unwrap(), upright, "high").unwrap();
+        let points = json!([{"point":[10,20,0]},{"point":[high.x, high.y, high.z]}]);
+        run(&mut s, "weld.create", json!({"weld_type":"tack","tack_mode":"points","size":{"l":10},"path":{"sketch":flat},"picks":{"point":points}}));
+        let shown = s.with_weld_beads(s.world_state().unwrap());
+        let room = |x: f64| {
+            let beads = shown.bodies.iter().filter(|b| b.name.starts_with("W1 ")).map(|b| b.body.exact_bounds().unwrap());
+            beads.filter(|b| (b.min.x - (x - 5.0)).abs() < 1e-3).map(|b| (b.min, b.max)).next().unwrap()
+        };
+        let ((a, b), (c, d)) = (room(10.0), room(high.x));
+        assert!(a.z.abs() < 1e-3 && b.z > 0.1 && (a.y + b.y - 40.0).abs() < 1e-3, "{a} {b}");
+        assert!((c.z + d.z - 2.0 * high.z).abs() < 1e-3 && c.y.abs().min(d.y.abs()) < 1e-3 && d.y - c.y > 0.1, "{c} {d}");
+
+        for (name, z) in [("Low", -2), ("Top", -1)] {
+            run(&mut s, "solid.box", json!({"length":80,"width":40,"height":1,"corner":[0,0,z],"operation":"new","body_name":name}));
+        }
+        let (_, top) = s.world_state().unwrap().body("Top").unwrap().body.nearest_face([20.0, 30.0, 0.0].into()).unwrap();
+        let line = json!([{"body":"Top","index":top,"face":[20,30,0]},{"body":"Top","index":top,"face":[60,30,0]}]);
+        let seam = run(&mut s, "weld.create", json!({"weld_type":"seam","size":{"w":4},"picks":{"line":line}}))["id"].as_u64().unwrap();
+        run(&mut s, "sketch.edit", json!({"sketch":flat}));
+        run(&mut s, "sketch.drag", json!({"entity":"to","from":[60,30],"to":[70,30]}));
+        run(&mut s, "sketch.finish", json!({}));
+        let (now, gone) = s.weld_to_edit(seam).unwrap();
+        let ends: Vec<[f64; 3]> = now.picks["line"].iter().filter_map(|p| p.face.or(p.point)).collect();
+        assert!(gone.is_empty() && (ends[0][0] - 20.0).abs() < 1e-3 && (ends[1][0] - 70.0).abs() < 1e-3, "{ends:?}");
+    }
+
     /// A floating weld laid in lengths and round a contour (T79): From/To 20 long and two lengths
     /// of 10 of a fillet 18 mm² in section along 40 mm; a contour of 20 by 10 picked whole, filled
     /// 2 thick by a surfacing weld and welded round inside by a fillet of legs 3 (4.5 mm² × 60,
@@ -2650,7 +2754,7 @@ pub struct WeldEditParams {
     #[schemars(length(min = 1, max = 1000))]
     pub ids: Vec<u64>,
     /// Fields to set, each as weld.create takes it: process, position, quality, wps, filler,
-    /// tail_text, ndt. A null removes the field.
+    /// tail_text, ndt, treatment (as a whole), density. A null removes the field.
     /// Also `size` (an object of the sizes to change, each one the weld has: its others stay; `a` or `z` sizes a fillet by
     /// that one), `face`, and `spans` (`count`, `length_mm`, `pitch_mm`: what is left out stays; null: continuous). They are
     /// the weld's own: an other side with a weld of its own keeps its sizes.
@@ -2658,7 +2762,7 @@ pub struct WeldEditParams {
     pub set: Option<serde_json::Map<String, serde_json::Value>>,
     /// Names of those fields to remove, not of the last three.
     #[serde(default)]
-    #[schemars(length(max = 7))]
+    #[schemars(length(max = 9))]
     pub clear: Vec<String>,
     /// Each weld takes over the size that fits, where it is drawn smaller than asked, has joints left out for its size or
     /// its face laid lower (weld.status says so in `notices`). The others keep theirs, and so does a weld that does not build.

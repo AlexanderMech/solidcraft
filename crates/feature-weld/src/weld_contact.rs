@@ -18,9 +18,9 @@ use solidcraft_geom::Vec3Geom;
 use solidcraft_kernel::api::Vec3;
 #[cfg(test)]
 use solidcraft_kernel::api::{Plane, Region2, Seg2};
-use solidcraft_kernel::{Body, EdgeCurve, EdgeCurveKind};
 #[cfg(test)]
 use solidcraft_kernel::{LoftPoint, LoftShape, loft_regions, loft_regions_shaped};
+use solidcraft_kernel::{Body, EdgeCurve, EdgeCurveKind};
 
 use crate::weld_fillet::{FilletFace, FilletSize};
 

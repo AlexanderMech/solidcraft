@@ -388,3 +388,6 @@ fn translation(d: [f64; 3]) -> [[f64; 4]; 4] {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests;
 
+pub(crate) fn whole_face(part: &Body, face: usize) -> Vec<usize> {
+    if part.planar_face(face).is_some() { vec![face] } else { solidcraft_kernel::with_same_surface(part, &[face]) }
+}

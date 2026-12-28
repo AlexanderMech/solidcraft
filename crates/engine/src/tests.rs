@@ -403,6 +403,51 @@ mod weld_tests {
         let r = s.execute("weld.status", &json!({})).unwrap();
         assert!(!r["welds"][0]["why"].as_str().unwrap_or_default().contains("unfolded"), "{r}");
     }
+    /// The one weld's status and why, and how many beads the view draws.
+    fn weld_told(s: &mut Session) -> (String, String, usize) {
+        let world = s.world_state().unwrap();
+        let drawn = s.with_weld_beads(world.clone()).bodies.len() - world.bodies.len();
+        let r = s.execute("weld.status", &json!({})).unwrap();
+        let word = |key: &str| r["welds"][0][key].as_str().unwrap_or_default().to_owned();
+        (word("status"), word("why"), drawn)
+    }
+    /// B38-5: a bracket's foot welded From 20 mm, 60 mm long, the bracket then made 15 mm long: the
+    /// weld starts past its joint's end and says so, never the whole 15 mm welded; back at 120 mm it is
+    /// built again.
+    #[test]
+    fn a_part_made_shorter_than_its_welds_start_is_not_welded_whole() {
+        let mut s = Session::default();
+        s.execute("parameters.add", &json!({"name": "Len", "expression": "120 mm"})).unwrap();
+        s.execute("sheet.manage_rules", &json!({"name":"S2","thickness":"2 mm","k_factor":0.44,"bend_radius":"2 mm","active":true})).unwrap();
+        s.execute("sketch.create", &json!({"plane": "XY", "name": "Base"})).unwrap();
+        let sides = json!({"width": "Len", "height": "90 mm"});
+        s.execute(
+            "sketch.draw.dimensioned",
+            &json!({"command": "sketch.rectangle.two_point", "params": {"p0": [0, 0], "p1": [120, 90]}, "dimensions": sides}),
+        )
+        .unwrap();
+        s.execute("sketch.finish", &json!({})).unwrap();
+        s.execute("sheet.flange", &json!({"sketch": "Base", "name": "br", "body_name": "br"})).unwrap();
+        s.execute("sheet.flange", &json!({"type": "edge", "body": "br", "edges": [[60, 0, 2]], "height": "40 mm"})).unwrap();
+        s.execute(
+            "solid.box",
+            &json!({"corner":[-40,-40,-8],"length":300,"width":240,"height":8,"operation":"new","touching":"separate","name":"plate","body_name":"plate"}),
+        )
+        .unwrap();
+        let world = s.world_state().unwrap();
+        let pick = |part: &str, at: [f64; 3]| {
+            let (_, index) = world.body(part).unwrap().body.nearest_face(at.into()).unwrap();
+            json!({"body": part, "index": index, "face": at})
+        };
+        let line = [pick("br", [60.0, 90.0, 1.0]), pick("plate", [60.0, 100.0, 0.0])];
+        s.execute("weld.create", &json!({"weld_type":"fillet","face":"flat","size":{"z":1.5},"extent":[20,60],"picks":{"line":line}})).unwrap();
+        assert_eq!(weld_told(&mut s).0, "built");
+        s.execute("parameters.change", &json!({"name": "Len", "expression": "15 mm"})).unwrap();
+        let (status, why, _) = weld_told(&mut s);
+        assert!(status == "failed" && why.contains("starts past the end of its joint"), "{status}: {why}");
+        s.execute("parameters.change", &json!({"name": "Len", "expression": "120 mm"})).unwrap();
+        assert_eq!(weld_told(&mut s).0, "built");
+    }
     /// A plate and a stem standing on it (x -50..50, foot edge on y = -4), a fillet picked by that
     /// edge, as weld.create takes it.
     fn stem_on_plate_welded() -> Session {

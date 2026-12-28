@@ -144,6 +144,7 @@ pub(crate) struct RevolvedFill {
 }
 
 impl RevolvedFill {
+
     /// The weld's body: the fill turned a whole turn about the axis.
     pub fn turned(&self) -> Result<Body> {
         let mut made = revolve(&self.section, std::slice::from_ref(&self.fill.region), Vec2::new(0.0, 0.0), self.turn, TAU)?;

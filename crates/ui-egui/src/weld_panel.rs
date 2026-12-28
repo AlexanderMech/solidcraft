@@ -346,9 +346,6 @@ pub struct WeldPanelState {
     /// A stake weld's width at the faying surface, as read from the parts: the size its symbol
     /// carries (ISO 2553:2019 5.13). None for any other weld, or no width yet.
     pub stake_size: Option<f64>,
-    /// A plug weld only fills its hole shut, as read from the parts (none lies under it): its symbol
-    /// is drawn without the plug's sign (W135).
-    pub hole_shut: bool,
     /// Why the parts give this weld no other side, as read from them (a fillet with no corner
     /// behind its standing part, an edge weld all around): the side is not offered then (W116).
     pub no_other_side: Option<&'static str>,
@@ -522,7 +519,6 @@ impl Default for WeldPanelState {
             round_gap: false,
             stake: false,
             stake_size: None,
-            hole_shut: false,
             no_other_side: None,
             no_way_around: false,
             t_one_face: false,
@@ -695,6 +691,45 @@ impl WeldPanelState {
     /// from where its ring starts (#24180 W10).
     pub fn extent_built(&self) -> bool {
         !self.no_path && matches!(self.weld_type, WeldType::Fillet | WeldType::Butt | WeldType::Edge | WeldType::Seam)
+    }
+
+    /// The weld previewed fills a box corner's relief as if it were not cut ([`Self::no_path`]): its
+    /// size, its depth and its ends are the relief's own, so none of those is asked for.
+    pub fn fills_relief(&self) -> bool {
+        self.no_path && matches!(self.weld_type, WeldType::Fillet | WeldType::Butt | WeldType::Edge)
+    }
+
+    /// Why a relief filled flush has no other side.
+    pub fn fill_is_flush(&self) -> Option<&'static str> {
+        // (one as deep as asked lies on the side clicked, or on the other: w611)
+        (self.fills_relief() && !self.fills_to_a_depth() && !self.blend_toes && !curved(self.face))
+            .then_some("No other side here: the weld fills the corner through the sheet, flush on both of its faces.")
+    }
+
+    /// Whether that weld fills the relief from one side as deep as asked: a butt weld with partial penetration.
+    pub fn fills_to_a_depth(&self) -> bool {
+        self.fills_relief() && self.weld_type == WeldType::Butt && self.partial_penetration
+    }
+
+    /// On a relief filled, the settings it has none of go back to none, so neither the weld saved nor
+    /// its symbol says what is not there.
+    pub fn keep_what_a_fill_has(&mut self) {
+        if !self.fills_relief() {
+            return;
+        }
+        (self.all_around, self.unequal_legs, self.different_halves) = (false, false, false);
+        (self.ends, self.last_end) = (0, 0);
+        for size in [&mut self.size.z1, &mut self.size.z2] {
+            size.clear();
+        }
+        // (a butt weld goes as deep as asked there: w611)
+        if self.weld_type != WeldType::Butt {
+            self.partial_penetration = false;
+            self.size.s.clear();
+        }
+        if self.weld_type == WeldType::Edge {
+            self.size.w.clear();
+        }
     }
 
     /// The weld types whose tacks or spots are numbered for Instances to skip, with no row of
@@ -974,6 +1009,15 @@ impl WeldPanelState {
     pub fn size_letters(&self) -> Vec<&'static str> {
         let curved = curved(self.face);
         let mut letters = Vec::new();
+        if self.fills_relief() {
+            if curved {
+                letters.push("h");
+            }
+            if self.blend_toes {
+                letters.push("o");
+            }
+            return letters;
+        }
         match self.weld_type {
             WeldType::Fillet => {
                 if self.legs_unequal() {

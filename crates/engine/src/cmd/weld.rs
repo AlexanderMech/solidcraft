@@ -93,7 +93,12 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// One weld of weld.create's `p`, whatever its picks lie on.
 fn create_one(s: &mut Session, p: &Value) -> Result<Value> {
-    let (mut settings, symbol, replace) = parse(s, p)?;
+    let (mut settings, mut symbol, replace) = parse(s, p)?;
+    let was_fillet = settings.weld_type == "fillet";
+    let flare = rods_as_flare(s, &mut settings);
+    if flare {
+        symbol = settings.symbol().ok();
+    }
     // a butt weld with no groove named takes the one its plates are cut to, as the Weld panel
     // reads it (BF03: square plates 6 apart were held to a V's 4 mm gap)
     if p.get("groove").is_none_or(Value::is_null) {
@@ -245,6 +250,24 @@ fn parse(s: &Session, p: &Value) -> Result<(WeldSettings, Option<Symbol>, Option
         && let Ok(state) = s.world_state()
     {
         solidcraft_doc::weld_follow::snap_picks(&mut settings, &state);
+    }
+    // what it runs from and to, found and named alike for the preview and for weld.create (W32)
+    if settings.limits.is_some() {
+        let state = s.world_state().map_err(|e| bad(CMD, e.to_string()))?;
+        let saved = replace.and_then(|id| s.doc.welds.iter().find(|w| w.id == id));
+        let limits = saved.and_then(|w| w.settings.limits.as_ref());
+        solidcraft_doc::weld_follow::take_limits(&mut settings, limits, &state).map_err(|why| bad(CMD, why))?;
+        if let Some(saved) = limits.and(saved) {
+            settings.keep_measured(s.last_measured(saved));
+            // (a number typed anew counts, also where a limit is gone)
+            let typed = |of: &WeldSettings| of.extent_typed().unwrap_or_default();
+            if typed(&settings).iter().zip(typed(&saved.settings)).any(|(now, was)| (now - was).abs() > 1e-4)
+                && let Some(limits) = &mut settings.limits
+            {
+                limits.last = None;
+            }
+        }
+        settings.validate().map_err(|e| bad(CMD, e))?;
     }
     if let Some(name) = unknown {
         settings.symbol_standard = name;
@@ -669,19 +692,8 @@ pub(super) fn create_parsed(
     let stands = replace.filter(|&old| s.weld_stands(old, &settings, &state));
     if let Some(saved) = stands.and_then(|old| s.doc.welds.iter().find(|w| w.id == old)) {
         settings.picks = saved.settings.picks.clone();
-        settings.corners_from = saved.settings.corners_from.clone();
-    } else {
-        // Tangent Chain on a pick by command, as the Weld panel's picks bring it (FO44)
-        solidcraft_doc::weld_path::chain_edge_picks(&mut settings, &state);
-        // a seam clicked at the ends of a guide sketch's curves follows them (SE16)
-        solidcraft_doc::weld_path::seam_clicks_on_sketch(&mut settings, &state);
-        // (built or refused, never taken and dropped)
-        if replace.is_none() && !settings.corner_sides.is_empty() {
-            let parts: Vec<(&str, _)> = state.bodies.iter().map(|b| (b.name.as_str(), &b.body)).collect();
-            let clicked = WeldSettings { corner_sides: Vec::new(), ..settings.clone() };
-            if solidcraft_doc::weld_build::corner_sides(&clicked, &parts).is_empty() {
-                return Err(bad(CMD, "`corner_sides`: the picks name no corner between bends that this weld fills from one side"));
-            }
+        if settings.limits.is_some() {
+            (settings.limits, settings.extent) = (saved.settings.limits.clone(), saved.settings.extent);
         }
         settings.corners_from = saved.settings.corners_from.clone();
     } else {
@@ -1038,7 +1050,7 @@ pub(crate) fn statuses_of(s: &Session, doc: solidcraft_doc::Document, cmd: &str)
     Ok(welds)
 }
 /// A pick's point, edge and face coordinates, given as weld.create takes them, as `[x, y, z]`.
-fn exact_coordinates(cmd: &str, item: &mut Value) -> Result<()> {
+pub(super) fn exact_coordinates(cmd: &str, item: &mut Value) -> Result<()> {
     for key in ["point", "edge", "face"] {
         if let Some(value) = item.get_mut(key).filter(|v| !v.is_null()) {
             let p = crate::params::vec3(value).ok_or_else(|| bad(cmd, "invalid pick coordinates"))?;
@@ -1051,7 +1063,7 @@ fn exact_coordinates(cmd: &str, item: &mut Value) -> Result<()> {
 /// validated, and the symbol it gives or its settings build.
 /// `expr` as a length in millimetres, every bare number in it in the design's unit (an inch
 /// design's in inches: `1/16`, `leg + 0.05`), as a feature reads its own (item 18, ruling of 18 Dec).
-fn length(s: &Session, cmd: &str, expr: &str) -> Result<f64> {
+pub(super) fn length(s: &Session, cmd: &str, expr: &str) -> Result<f64> {
     let expr = s.doc.with_design_unit(expr, Kind::Length);
     let value = if solidcraft_doc::expr::is_literal(&expr) {
         s.doc.eval(&expr, Kind::Length)
@@ -1165,8 +1177,11 @@ fn settings_from(s: &Session, cmd: &str, p: &Value) -> Result<(WeldSettings, Opt
         contours_by_curves(s, cmd, path)?;
     }
     let angle_from = raw.remove("angle_from");
+    let limits = super::weld_limits::read(s, cmd, &mut raw)?;
     let mut settings: WeldSettings = serde_json::from_value(Value::Object(raw)).map_err(|e| bad(cmd, e.to_string()))?;
     settings.validate().map_err(|e| bad(cmd, e))?;
+    // (checked and named on the model by `parse`)
+    settings.limits = limits;
     if let Some(from) = angle_from {
         settings.angle = Some(picked_angle(s, cmd, &settings, &from)?);
         settings.validate().map_err(|e| bad(cmd, e))?;

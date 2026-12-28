@@ -7,8 +7,6 @@
 //! toes run on over the bars as two closed curves, one on each, and the face spans from the one to
 //! the other. The bead is a collar with that face, less both bars.
 
-use crate::weld_fillet::{ENDS_SHORTENED, row_round};
-use crate::weld_passes::{auto_layout, check_layout, pass_limits};
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 
 use cad_geom::about_line::arc_under;
@@ -27,7 +25,8 @@ use super::{
     fillet_faces, fillet_size, float_fill, lying, picked, row_of, toe_openings, toe_runs, vadd, vscale, vsub, vunit,
 };
 use crate::weld::WeldSettings;
-use crate::weld_fillet::{FilletFace, FilletSize, PlacedSection, row_spans};
+use crate::weld_fillet::{ENDS_SHORTENED, FilletFace, FilletSize, PlacedSection, on_over_start, row_round};
+use crate::weld_passes::{auto_layout, check_layout, pass_limits};
 use crate::weld_tolerance::{Deviation, Joint, Sizes};
 
 /// The least angle two bars cross at (its sine, 15 degrees): nearer in line they lie side by side.
@@ -655,6 +654,36 @@ fn half(rail: &dyn Fn(f64) -> [f64; 3], from: f64) -> EdgeSpec {
 /// other than they are wide are not joined, and the Weld panel edits the first one's lengths, as a
 /// floating weld's first path's.
 pub(super) fn fillet_round(s: &WeldSettings, parts: &[(&str, &Body)]) -> Option<Result<BuiltWeld>> {
+    round_each(s, parts, None)
+}
+
+/// A fillet on both sides whose other side is a fillet of its own, round each crossing its picks name (H71): the ring is
+/// parted along the first bar, the arrow side where the click lies beside it, and each half has its own size, face and
+/// passes, and its own From/To and intermittent lengths, both from the first bar's one end. `None` for any other weld.
+pub(super) fn on_each_side(s: &WeldSettings, parts: &[(&str, &Body)]) -> Option<Result<BuiltWeld>> {
+    let (arrow, other) = s.sides_apart()?;
+    if arrow.weld_type != "fillet" || other.weld_type != "fillet" {
+        return None;
+    }
+    let half = |one: WeldSettings, far: bool| {
+        // (the crossing the weld is picked at, whichever side)
+        round_each(&WeldSettings { picks: s.picks.clone(), ..one }, parts, Some(far))
+    };
+    let near = half(arrow, false)?;
+    let mut far = half(other, true)?;
+    Some(near.map(|mut built| {
+        if let Ok(far) = &mut far {
+            super::sides_in_passes(&mut built.notices, &mut far.notices);
+        }
+        let own = built.notices.len();
+        super::other_side_added(&mut built, far, false);
+        super::other_side::as_behind(built.notices.iter_mut().skip(own));
+        built
+    }))
+}
+
+/// [`fillet_round`], of the ring round each crossing all of it, or the half on the arrow side (`false`) or the other.
+fn round_each(s: &WeldSettings, parts: &[(&str, &Body)], half: Option<bool>) -> Option<Result<BuiltWeld>> {
     if s.weld_type != "fillet" {
         return None;
     }
@@ -668,7 +697,17 @@ pub(super) fn fillet_round(s: &WeldSettings, parts: &[(&str, &Body)]) -> Option<
         found.retain(|on| too_far(s, on).is_none());
     }
     let left = line.iter().filter(|p| !found.iter().any(|on| on.parts.contains(&p.part))).count();
-    let beads: Result<Vec<BuiltWeld>> = found.iter().map(|on| build(s, parts, on, None)).collect();
+    // (the first bar's click first)
+    let parted = |on: &Crossing, other: bool| {
+        let clicks = on.parts.iter().flat_map(|part| line.iter().filter(move |p| p.part == *part)).filter_map(|p| p.at);
+        let (at, out) = (Vec3::from(on.at), Vec3::from(on.out));
+        Plane::from_normal(at, way_out_of_half(at, out, on.bars[0].1.into(), clicks.map(Vec3::from), other)).ok_or(NOT_ROUND)
+    };
+    let one = |on: &Crossing| {
+        let half = half.map(|other| parted(on, other).map(|plane| (plane, other))).transpose()?;
+        build(s, parts, on, half.as_ref())
+    };
+    let beads: Result<Vec<BuiltWeld>> = found.iter().map(one).collect();
     Some(beads.map(|beads| {
         let mut all = BuiltWeld { bodies: Vec::new(), notices: Vec::new() };
         for (k, bead) in beads.into_iter().enumerate() {
@@ -1001,8 +1040,13 @@ fn lengths(s: &WeldSettings, collar: &Collar, ends: &[WireEnd], beads: Vec<Body>
     } else {
         laid
     };
-    // the point `run` along the middle of the face
+    let mut laid = laid;
+    if half.is_none() {
+        on_over_start(&row, length, 1, &mut laid, &mut told);
+    }
+    // the point `run` along the middle of the face (past its end, on from its start)
     let at = |run: f64| {
+        let run = course.last().map_or(run, |&(whole, _)| if run > whole { run - whole } else { run });
         let k = course.partition_point(|c| c.0 < run).clamp(1, STEPS);
         let ((from, p), (to, q)) = (course[k - 1], course[k]);
         vadd(p, vscale(vsub(q, p), ((run - from) / (to - from).max(1e-12)).clamp(0.0, 1.0)))
@@ -1029,6 +1073,8 @@ fn lengths(s: &WeldSettings, collar: &Collar, ends: &[WireEnd], beads: Vec<Body>
     };
     // the place round the crossing `run` along
     let turn = |run: f64| {
+        // (past the end of the way round, on from its start, as `at`)
+        let run = if run > length { run - length } else { run };
         let k = course.partition_point(|c| c.0 < run).clamp(1, STEPS);
         let (from, to) = (course[k - 1].0, course[k].0);
         TAU * ((k - 1) as f64 + ((run - from) / (to - from).max(1e-12)).clamp(0.0, 1.0)) / STEPS as f64

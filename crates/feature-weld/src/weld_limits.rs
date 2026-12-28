@@ -82,6 +82,11 @@ impl WeldLimits {
         self.from.iter_mut().chain(&mut self.to)
     }
 
+    /// The faces among them, as they were picked.
+    pub fn faces_mut(&mut self) -> impl Iterator<Item = &mut WeldPick> {
+        self.each_mut().filter_map(|limit| if let LimitAt::Face(pick) = &mut limit.at { Some(&mut **pick) } else { None })
+    }
+
     /// The parts its limits are on.
     pub fn bodies(&self) -> impl Iterator<Item = &str> {
         self.each().filter_map(|limit| match &limit.at {

@@ -7,8 +7,8 @@ use solidcraft_kernel::api::{Loop2, Plane, Region2, Vec2};
 use solidcraft_kernel::{Body, extrude_planar_regions, union_all};
 
 use super::{
-    GAP_SLACK, TOUCH, arr, beside, cross, distance_within, dot, fillet_joints, fillet_leg, fillet_throat, joint_faces, level, open_foot, picked, plate_thickness,
-    standing_first, to_segment, vadd, vscale, vsub, vunit, walls,
+    GAP_SLACK, TOUCH, arr, beside, cross, distance_within, dot, fillet_joints, fillet_leg, fillet_throat, joint_faces, level, open_foot, picked,
+    plate_thickness, standing_first, to_segment, vadd, vscale, vsub, vunit, walls,
 };
 use crate::weld::WeldSettings;
 use crate::weld_tolerance::{Deviation, Joint, Sizes};

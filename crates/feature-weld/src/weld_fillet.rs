@@ -481,6 +481,11 @@ fn convex_or_flat<T>(
     }
 }
 
+/// What `build` makes of each of `groups`, and whether some lengths got square ends instead: where the
+/// kernel finds a length too short for its shaped ends, the shortest ones are moved to a group of
+/// their own with square ends, until the rest build.
+// shortcut: not for a row over several joints (its stretches are each joint's own); upgrade when a
+// row's last length is seen to spoil such a weld.
 fn bead_refusal(e: KernelError) -> FilletRefusal {
     if e.to_string().contains(HALVES_DIFFER) { FilletRefusal::HalvesDifferAtCorner(e) } else { FilletRefusal::Kernel(e) }
 }
@@ -1358,9 +1363,12 @@ fn hole_notices(parts: &[&Body], placed: &[Placed], joints: &[usize], face: Bead
         return;
     };
     for hole in holes {
-        let Some(&joint) = joints.get(hole.joint) else {
+        let (Some(&joint), Some(one)) = (joints.get(hole.joint), placed.get(hole.joint)) else {
             continue;
         };
+        if !hole_there(parts, one, hole.part, face, spans) {
+            continue;
+        }
         let notice = FilletNotice::HoleUnderToe { joint, part: hole.part };
         if !notices.contains(&notice) {
             notices.push(notice);
@@ -1787,6 +1795,48 @@ fn plate(part: &Body, face: usize, leg: f64, at: [f64; 3], n: [f64; 3], m: [f64;
     None
 }
 
+/// Half the tenth of a millimetre the Weld panel gives a leg to: the leg of a 3 mm throat, 4.243, is
+/// 4.2 there, and is no short throat (B8-12).
+const LEG_ROUNDING: f64 = 0.05;
+
+/// The least of how far each of the `plates` under the legs of the joint `s` runs along the joint, both
+/// ways from its middle. [`plate`] reads a plate in from its face and across it: behind the end of a
+/// thin wall that is the wall's length and its height, and the wall is as thick as the joint there is
+/// long (B32-11). Read half way into the plate under half the leg. `None` where neither is read.
+fn least_along(s: &JointSides, legs: [f64; 2], plates: [Option<Plate>; 2]) -> Option<f64> {
+    let normal = |(part, face): (&Body, usize)| part.face_normal_at(face, s.at).ok().flatten();
+    let normals = [normal(s.faces[0])?, normal(s.faces[1])?];
+    let way = cad_geom::space_points::square_to_both(normals[0], normals[1])?;
+    let along = |i: usize| -> Option<f64> {
+        let (part, n, m) = (s.faces[i].0, normals[i], normals[1 - i]);
+        let away = cad_geom::about_line::less_along(m, n, 1.0)?;
+        let inside = s.at + away * (legs[i] / 2.0) - n * (plates[i]?.thickness / 2.0);
+        if !matches!(part.classify_point(inside), Ok(solidcraft_kernel::PointClass::Inside)) {
+            return None;
+        }
+        let out = |way: Vec3| -> Option<f64> {
+            let hits = part.face_hits_by_ray([inside.x, inside.y, inside.z], [way.x, way.y, way.z]).ok()?;
+            hits.iter().map(|hit| hit.distance).filter(|d| *d > 1e-6).min_by(f64::total_cmp)
+        };
+        Some(out(way)? + out(way * -1.0)?)
+    };
+    [along(0), along(1)].into_iter().flatten().min_by(f64::total_cmp)
+}
+
+/// The joints of one weld whose throats fall short of the least by the same, told at the first of them
+/// only (B8-12: a channel all around was told eight times).
+pub(crate) fn short_throat_told_once(notices: &mut Vec<FilletNotice>) {
+    let mut told: Vec<f64> = Vec::new();
+    notices.retain(|n| {
+        let FilletNotice::ThroatUnderMinimum { throat, .. } = n else { return true };
+        let new = !told.iter().any(|t| (t - throat).abs() < 1e-6);
+        if new {
+            told.push(*throat);
+        }
+        new
+    });
+}
+
 /// AWS D1.1:2025 Table 7.7's minimum fillet weld size (leg, mm) for base metal `t` thick, in its
 /// metric column: 3 to 6 mm, 5 to 12, 6 to 20, 8 over 20 (each band holds its upper end). The
 /// table's 5 mm for cyclic loading up to 6 mm is not read: the document does not say how a part is
@@ -1836,8 +1886,14 @@ fn size_notices(weld: &FilletWeld, size: Size, face: BeadFace, sides: &[JointSid
         match weld.family {
             Family::Iso => {
                 let within = !outside(FILLET_CORNER_DEGREES, s.angle.to_degrees());
-                if within && throat < MIN_THROAT_MM - zone {
-                    let thin = plates().into_iter().flatten().any(|p| p.thickness < MIN_THROAT_PARTS - zone);
+                let rounding = match size {
+                    Size::Legs(_) => LEG_ROUNDING * throat / legs[0].min(legs[1]),
+                    _ => 0.0,
+                };
+                if within && throat < MIN_THROAT_MM - zone.max(rounding) {
+                    let plates = plates();
+                    let under = |t: f64| t < MIN_THROAT_PARTS - zone;
+                    let thin = plates.iter().flatten().any(|p| under(p.thickness)) || least_along(s, legs, plates).is_some_and(under);
                     if !thin {
                         notices.push(FilletNotice::ThroatUnderMinimum { joint: s.joint, throat, minimum: MIN_THROAT_MM, source: MIN_THROAT });
                     }

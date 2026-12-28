@@ -240,7 +240,7 @@ fn read_joint(s: &WeldSettings, parts: &[(&str, &Body)], picks: &[WeldPick]) -> 
         return None;
     }
     let parents: Vec<&Body> = parts.iter().map(|p| p.1).collect();
-    let roots = roots_of(&parents, &edges);
+    let roots = roots_of(&parents, &edges, &line, around(s, parts));
     if std::env::var_os("PG_FRAME_TRACE").is_some() {
         solidcraft_geom::note!(
             "WAIT   in that: {} edges found in {found:.3} s, {} roots read from them in {:.3} s",
@@ -260,10 +260,10 @@ fn read_joint(s: &WeldSettings, parts: &[(&str, &Body)], picks: &[WeldPick]) -> 
     }))
 }
 
-/// The roots along `edges`, one that two members share once.
-fn roots_of(parents: &[&Body], edges: &[ContactEdge]) -> Vec<Root> {
+/// The roots along `edges`, which the picks `line` gave, one that two members share once.
+fn roots_of(parents: &[&Body], edges: &[ContactEdge], line: &[Picked], all_around: bool) -> Vec<Root> {
     let selected = |JointRun { roots, selected }: JointRun| roots.into_iter().filter(move |r| selected.iter().any(|e| e.edge == r.edge));
-    joint_runs(parents, edges).into_iter().flat_map(selected).collect()
+    joint_runs(parents, edges, line, all_around).into_iter().flat_map(selected).collect()
 }
 
 /// The weld's legs and face as the curved builder takes them.
@@ -654,10 +654,12 @@ pub(super) fn build(s: &WeldSettings, parts: &[(&str, &Body)], joint: &Arc<Joint
     }
     let (length, covered) =
         joint.roots.iter().filter_map(|r| r.sewn.as_ref().ok()).fold((0.0, 0.0), |(l, c), s| (l + s.bead.stats.length, c + s.bead.stats.covered));
-    if length - covered > 1.0 {
+    // (an opening under the root, B14-7: told as the other fillets tell it, below)
+    let bare: f64 = joint.roots.iter().filter_map(|r| r.sewn.as_ref().ok()).map(|s| s.bead.stats.bare).sum();
+    if length - covered - bare > 1.0 {
         notices.push(format!(
             "{:.0} mm of the {length:.0} mm of root under these beads carries none (a gap in a bead, or a stretch that was not built).",
-            length - covered
+            length - covered - bare
         ));
     }
     let parents: Vec<&Body> = parts.iter().map(|p| p.1).collect();

@@ -183,6 +183,27 @@ fn weld_picks_go_to_the_group_the_builder_reads_them_from() {
     assert_eq!(p["point"][0]["body"], "Top");
 }
 
+/// Two weld-on studs at sketch points, one point dragged to 8 from the other: their feet are 9 wide, and the status line says so as the sketch
+/// is finished.
+#[test]
+fn studs_dragged_over_one_another_are_said_in_the_status_line() {
+    let mut h = crate::scenario::Harness::new();
+    let mut run = |id: &str, p: Value| h.app.run(id, p).unwrap();
+    run("solid.box", json!({"length":200,"width":60,"height":8,"corner":[-100,-30,-8],"operation":"new","body_name":"Plate"}));
+    let sketch = run("sketch.create", json!({"plane":"XY"}))["sketch"].as_u64().unwrap();
+    run("sketch.point", json!({"point":[-20,5],"id":"one"}));
+    run("sketch.point", json!({"point":[20,5],"id":"two"}));
+    run("sketch.finish", json!({}));
+    for x in [-20, 20] {
+        run("weld.part.place", json!({"kind":"stud_pt","size":"M8","length":20,"at":[[x,5,0]]}));
+    }
+    run("sketch.edit", json!({"sketch":sketch}));
+    run("sketch.drag", json!({"entity":"one","from":[-20,5],"to":[12,5]}));
+    run("sketch.finish", json!({}));
+    let said = h.app.status.as_ref().map(|status| status.0.clone()).unwrap_or_default();
+    assert!(said.contains("stands over stud"), "{said}");
+}
+
 #[test]
 fn weld_picks_are_listed_in_a_box_per_part_and_the_second_part_drawn_in_its_colour() {
     use crate::weld_panel::{WeldType, pick_colour};
@@ -375,6 +396,9 @@ fn a_fillet_on_sheet_metal_opens_at_the_sheet_thickness() {
     sheet_fillet_size(&app, &mut state, &[pick(0)]);
     let a: f64 = state.panel.size.a.parse().unwrap();
     assert!((a - t / std::f64::consts::SQRT_2).abs() < 0.006, "a {a} on a {t} mm sheet");
+    // (and Leg z opens at the sheet's thickness, not at the leg of an a3: W391)
+    let z: f64 = state.panel.size.z.parse().unwrap();
+    assert!((z - t).abs() < 0.006, "z {z} on a {t} mm sheet");
     state.panel.size.a = "2.5".into();
     sheet_fillet_size(&app, &mut state, &[pick(1)]);
     assert_eq!(state.panel.size.a, "2.5", "a typed size stays");
@@ -1136,6 +1160,10 @@ fn weld_corners_clicked_in_the_preview_are_saved_by_point_and_wrap_all_forgets_t
     assert_eq!(["mitred", "rounded", "wrapped"].map(|c| dialog.panel.corner_next(c, true)), ["rounded", "wrapped", "mitred"]);
     // over a fold of the parts rounded is the wrapped shape: never offered there (W128)
     assert_eq!(["mitred", "wrapped"].map(|c| dialog.panel.corner_next(c, false)), ["wrapped", "mitred"]);
+    // a straight run whose weld is then refused does not offer Corners again (B10-U6)
+    dialog.panel.no_corners = true;
+    show_preview(&mut dialog, Err("refused".into()));
+    assert!(dialog.panel.no_corners);
 }
 
 #[test]

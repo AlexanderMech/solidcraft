@@ -773,6 +773,47 @@ mod weld_tests {
         assert!((low[0] + 30.0).abs() < 1e-6 && (high[0] - 70.0).abs() < 1e-6, "{low:?} {high:?}");
         assert!(s.weld_problem(id).is_none() && s.weld_beads_in_error().is_empty());
     }
+    /// W125: `fuse` takes another weld in with its picks, one undo step; refused, nothing changed,
+    /// without `replace` or where a pick of that weld is left out.
+    #[test]
+    fn a_weld_takes_another_in_with_all_its_picks_or_not_at_all() {
+        let mut s = Session::default();
+        s.execute("solid.box", &json!({"length":60,"width":60,"height":8,"corner":[-30,-30,-8],"operation":"new","body_name":"Plate"})).unwrap();
+        s.execute("solid.box", &json!({"length":20,"width":20,"height":30,"corner":[-10,-10,0],"operation":"new","body_name":"Post"})).unwrap();
+        let post = s.world_state().unwrap().body("Post").unwrap().body.clone();
+        let foot = |at: [f64; 3]| json!({"body":"Post","index":post.nearest_edge(at.into(), 1e-6).unwrap().unwrap().0,"edge":at});
+        let (front, right) = (foot([0.0, -10.0, 0.0]), foot([10.0, 0.0, 0.0]));
+        let weld = |line: Value| json!({"weld_type":"fillet","size":{"a":3},"picks":{"line":line}});
+        let ids = [&front, &right].map(|pick| s.execute("weld.create", &weld(json!([pick]))).unwrap()["id"].as_u64().unwrap());
+        let before = s.doc.clone();
+        let mut asked = weld(json!([&front, &right]));
+        asked["fuse"] = json!([ids[1]]);
+        assert!(s.execute("weld.create", &asked).unwrap_err().to_string().contains("replace"));
+        let mut short = weld(json!([&front]));
+        (short["replace"], short["fuse"]) = (json!(ids[0]), json!([ids[1]]));
+        assert!(s.execute("weld.create", &short).unwrap_err().to_string().contains("W2"));
+        assert_eq!(s.doc, before);
+        asked["replace"] = json!(ids[0]);
+        s.execute("weld.create", &asked).unwrap();
+        let left: Vec<(u64, usize)> = s.doc.welds.iter().map(|w| (w.id, w.settings.picks["line"].len())).collect();
+        assert_eq!(left, [(ids[0], 2)]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc.welds.iter().map(|w| w.id).collect::<Vec<_>>(), ids);
+        // a joint of W2 gone with its part goes along as saved, name and all (W40)
+        s.execute("solid.box", &json!({"length":5,"width":10,"height":30,"corner":[20,-5,0],"operation":"new","body_name":"Rib"})).unwrap();
+        let foot = s.world_state().unwrap().body("Rib").unwrap().body.nearest_edge([25.0, 0.0, 0.0].into(), 1e-6).unwrap().unwrap().0;
+        let rib = json!({"body":"Rib","index":foot,"edge":[25,0,0]});
+        let mut two = weld(json!([&right, &rib]));
+        two["replace"] = json!(ids[1]);
+        s.execute("weld.create", &two).unwrap();
+        s.execute("selection.delete", &json!({"items":[{"type":"body","name":"Rib"}]})).unwrap();
+        let lost = s.doc.welds[1].settings.picks["line"][1].clone();
+        let mut asked = weld(json!([&front, &right, &rib]));
+        (asked["replace"], asked["fuse"]) = (json!(ids[0]), json!([ids[1]]));
+        s.execute("weld.create", &asked).unwrap();
+        let line = &s.doc.welds[0].settings.picks["line"];
+        assert_eq!((s.doc.welds.len(), line.len(), &line[2]), (1, 3, &lost));
+    }
     /// B18-6: a fillet picked by the stem's foot edge, then again by the stem's side and the plate's
     /// top, was built twice in the same place: refused, naming the weld there. The other side of the
     /// stem, picked by its faces, is a joint of its own and is welded.

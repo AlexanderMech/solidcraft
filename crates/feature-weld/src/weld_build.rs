@@ -127,6 +127,8 @@ mod other_side;
 mod sawn;
 mod shared;
 mod shared_ends;
+mod size_fit;
+pub use size_fit::SizeFit;
 mod hollow;
 mod in_a_row;
 mod open_corner;

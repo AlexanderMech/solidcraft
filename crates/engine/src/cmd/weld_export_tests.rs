@@ -501,6 +501,46 @@ fn a_closed_chain_by_command_is_all_around_by_itself_w883() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// W979p: Weld Like This from a fillet on one edge of a bar, which is open, to a rod's foot is all around, with the circle; to
+/// another bar's one edge it is not. From a rod whose mark was taken off, the next rod has none either.
+#[test]
+fn a_weld_like_another_is_all_around_where_its_own_joint_closes_w979p() {
+    let mut s = Session::default();
+    let plate = json!({"name":"Plate","corner":[-60,-60,-10],"length":360,"width":120,"height":10,"operation":"new","body_name":"Plate"});
+    s.execute("solid.box", &plate).unwrap();
+    for (name, x) in [("RodA", 0), ("RodB", 80)] {
+        let rod = json!({"name":name,"base":[x,0,0],"radius":20,"height":50,"operation":"new","body_name":name});
+        s.execute("solid.cylinder", &rod).unwrap();
+    }
+    for (name, x) in [("BarA", 140), ("BarB", 220)] {
+        let bar = json!({"name":name,"corner":[x,-20,0],"length":40,"width":40,"height":50,"operation":"new","body_name":name});
+        s.execute("solid.box", &bar).unwrap();
+    }
+    let world = s.world_state().unwrap();
+    let line = |body: &str, at: [f64; 3]| {
+        let index = world.body(body).unwrap().body.nearest_edge(at.into(), 0.1).unwrap().unwrap().0;
+        json!({"line":[{"body":body,"index":index,"edge":at}]})
+    };
+    let (rod_a, rod_b) = (line("RodA", [20.0, 0.0, 0.0]), line("RodB", [100.0, 0.0, 0.0]));
+    let (bar_a, bar_b) = (line("BarA", [160.0, -20.0, 0.0]), line("BarB", [240.0, -20.0, 0.0]));
+    let made = |s: &Session| {
+        let weld = s.doc.welds.last().unwrap();
+        (weld.id, weld.settings.all_around, weld.symbol.as_ref().map(|symbol| symbol.all_round))
+    };
+    s.execute("weld.create", &json!({"weld_type":"fillet","face":"flat","size":{"a":3},"picks":bar_a})).unwrap();
+    let (open, around, _) = made(&s);
+    assert!(!around, "one edge of a bar");
+    s.execute("weld.like", &json!({"id":open,"picks":bar_b})).unwrap();
+    assert_eq!((made(&s).1, made(&s).2), (false, Some(false)), "another bar's one edge");
+    s.execute("weld.like", &json!({"id":open,"picks":rod_a})).unwrap();
+    assert_eq!((made(&s).1, made(&s).2), (true, Some(true)), "a rod's foot");
+    s.execute("edit.undo", &json!({})).unwrap();
+    let off = json!({"weld_type":"fillet","face":"flat","size":{"a":3},"all_around":false,"picks":rod_a});
+    s.execute("weld.create", &off).unwrap();
+    let kept_off = made(&s).0;
+    s.execute("weld.like", &json!({"id":kept_off,"picks":rod_b})).unwrap();
+    assert_eq!((made(&s).1, made(&s).2), (false, Some(false)), "taken off on the rod it copies");
+}
 
 /// H129: a stud of 10 picked, its plate clicked beside it at 10 and once more at 60 from it: that place is a stud of the size typed,
 /// a weld of its own where that is 8, one weld with the picked one where it is 10. So is a fixed point there.
@@ -557,6 +597,28 @@ fn studs_of_two_sizes_are_a_weld_each_with_its_own_size_w979x() {
         let listed: Vec<f64> = list["welds"].as_array().unwrap().iter().filter_map(|w| w["sides"][0]["size"]["d"].as_f64()).collect();
         assert!(listed.len() == sizes.len() && listed.iter().zip(&sizes).all(|(d, own)| (d - own).abs() < 1e-6), "{listed:?}");
         s.execute("edit.undo", &json!({})).unwrap();
+    }
+}
+
+/// N7: a fillet along a sketched circle of radius 20, 125.66 round: a From/To of 60 from 100 on runs on over the circle's start and
+/// has 60 / 125.66 = 0.4775 of the whole one's metal, as the one of 60 from 10 on. It stopped at the start.
+#[test]
+fn a_from_to_on_a_sketched_ring_runs_on_over_its_start_n7() {
+    let mut s = Session::default();
+    let sketch = s.execute("sketch.create", &json!({"plane":"XY"})).unwrap()["sketch"].as_u64().unwrap();
+    let circle = s.execute("sketch.circle.center", &json!({"center":[0,0],"radius":20})).unwrap()["curves"][0].clone();
+    s.execute("sketch.finish", &json!({})).unwrap();
+    let mut metal = |extent: Value| {
+        let p = json!({"weld_type":"fillet","face":"flat","size":{"a":3},"extent":extent,"path":{"sketch":sketch,"curves":[circle]}});
+        s.execute("weld.create", &p).unwrap();
+        let volume: f64 = s.weld_beads().iter().map(|b| b.body.volume_at(1e-6).unwrap()).sum();
+        s.execute("edit.undo", &json!({})).unwrap();
+        volume
+    };
+    let whole = metal(Value::Null);
+    for from in [10, 100] {
+        let share = metal(json!([from, 60])) / whole;
+        assert!((share - 0.4775).abs() < 0.005, "from {from}: {share}");
     }
 }
 

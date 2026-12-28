@@ -179,7 +179,8 @@ pub use foot_picks::{chain_face_picks, on_one_side, open_edges};
 pub use fuse::one_from_to;
 pub use fuse::run_on;
 pub(crate) use interface::parts_in_contact;
-pub use lengths::{LaidRuns, SideLengths, laid_runs, run_lengths, side_lengths};
+pub use lengths::{JointPiece, LaidRuns, SideLengths, laid_runs, run_lengths, side_lengths};
+pub(crate) use lengths::pieces_laid;
 pub use hollow::on_hollow;
 pub use limits::{floating_between_limits, keep_laid, laid_extent, measured, sides_measured};
 pub(crate) use limits::behind_measured;
@@ -548,6 +549,13 @@ pub enum WeldNotice {
     Sections {
         run: [[f64; 3]; 2],
         sections: Vec<crate::weld_fillet::PlacedSection>,
+    },
+    /// The pieces of one side's path, its flats and bends in order, and the lengths laid where some of them
+    /// are left out (mm along the path; round a closed one the last may run on over its start), none where
+    /// the weld is whole (W33): the Weld panel lists them to be ticked, so it has no text of its own.
+    Pieces {
+        pieces: Vec<JointPiece>,
+        laid: Vec<[f64; 2]>,
     },
     /// The runs of a weld that are not all of one size: the picks of a joint of each, and the share of the size
     /// asked it is laid at. Each has a symbol of its own in the view ([`WeldSettings::runs_of_sizes`]), so it has no

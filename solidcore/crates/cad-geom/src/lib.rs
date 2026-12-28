@@ -20,6 +20,7 @@ pub mod ball_corner;
 pub mod bend_corner;
 pub mod bend_end;
 pub mod beside_arc;
+pub mod bends;
 pub mod bezier;
 pub mod blend_groups;
 pub mod blended_curve;

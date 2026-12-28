@@ -12,10 +12,12 @@ use solidcraft_ui_intent::form::weld::{SizeRow, SizeSection};
 pub(super) mod chrome;
 #[path = "weld_panel/look.rs"]
 pub(super) mod look;
-#[path = "weld_panel/projection.rs"]
-pub(super) mod projection;
+#[path = "weld_panel/papers.rs"]
+pub(super) mod papers;
 #[path = "weld_panel/pieces.rs"]
 mod pieces;
+#[path = "weld_panel/projection.rs"]
+pub(super) mod projection;
 #[path = "weld_panel/size.rs"]
 pub(super) mod size;
 #[path = "weld_panel/symbol_form.rs"]
@@ -435,9 +437,7 @@ fn where_section(host: &mut impl ToolBody, state: &mut WeldPanelState, can_pick:
             let hint = if state.closed_run && in_lengths {
                 Some("This joint runs closed (a ring): what is set under Length is laid round it, each length with its own two ends.")
             } else if state.closed_run {
-                Some(
-                    "This joint runs closed (a ring): the bead goes all the way round, with no ends. All around sets only the circle in its symbol.",
-                )
+                Some("This joint runs closed (a ring): the bead goes all the way round, with no ends. All around sets only the circle in its symbol.")
             } else if state.all_around && state.side_kept.is_some() {
                 Some(
                     "All around: the bead runs round the standing part's foot, so it is on both its sides already. The side you chose comes back when All around is off.",
@@ -652,7 +652,10 @@ fn own_weld_rows(sink: &mut FieldsSink<'_>, state: &mut WeldPanelState) {
                 &[tr!("ui.weld.arrow"), tr!("ui.weld.other")],
                 &["weld:editing:arrow", "weld:editing:other"],
             ),
-            Field::hint("editing_hint", "Type, Size, Finish and the intermittent lengths are this side's own. Everything else is the same on both sides."),
+            Field::hint(
+                "editing_hint",
+                "Type, Size, Finish and the intermittent lengths are this side's own. Everything else is the same on both sides.",
+            ),
         ],
     );
     state.editing_other = at == 1;

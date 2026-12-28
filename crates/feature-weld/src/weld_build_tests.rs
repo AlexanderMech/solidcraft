@@ -700,6 +700,12 @@ fn a_fillet_on_a_gusset_without_a_nose_ends_where_its_leg_meets_the_slope_w468()
         assert!(told_short(&got) && !got.notices.iter().any(|n| matches!(n, WeldNotice::SizeReduced { .. })), "{size:?}: {:?}", got.notices);
         assert!(holds(&got, [0.5, -0.5, 0.5]) && holds(&got, [end - 0.3, -0.5, 0.5]) && !holds(&got, [end + 0.3, -0.5, 0.5]), "{size:?}");
     }
+    // W586: a notch in the plate under the middle, to 2 mm from the gusset, changes nothing: legs of 6, 18 mm2 along
+    // 69.565 (the whole weld shrank to legs of about 2), and is told
+    let notched = without(&plate, &block([25.0, -41.0, -11.0], [45.0, -2.0, 1.0]));
+    let got = weld(&[("z", 6.0)], &notched);
+    about("over a notch", &got, 1252.17, 0.002);
+    assert!(told_short(&got) && !got.notices.iter().any(|n| matches!(n, WeldNotice::SizeReduced { .. })), "{:?}", got.notices);
     // a plate with 4 mm beside the gusset takes no leg of 6: the size that fits it (4.05 with the builder's
     // 0.05 of touch, 67.5 %), told, 8.2 mm2 along 80 - 4.05 * 80 / 46 = 72.96 mm
     let got = weld(&[("z", 6.0)], &block([-20.0, -4.0, -10.0], [120.0, 50.0, 0.0]));
@@ -2999,6 +3005,17 @@ fn a_fillet_too_large_for_a_gusset_s_nose_is_built_at_the_leg_that_fits() {
     assert!(!told_short(&built) && !built.notices.iter().any(|n| matches!(n, WeldNotice::SizeReduced { .. })), "{:?}", built.notices);
     let twice = |n: &WeldNotice| built.notices.iter().filter(|m| *m == n).count() > 1;
     assert!(!built.notices.iter().any(twice), "{:?}", built.notices);
+    // W794: level at 40 for 60 mm and only then falling to a nose of 3, z6: that is no opening either, the whole
+    // bead is laid at 0.98 * 3 = 2.94, 4.3218 mm2 along 100 mm
+    let corners = [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [100.0, 0.0, 3.0], [60.0, 0.0, 40.0], [0.0, 0.0, 40.0]];
+    let outline: Vec<Curve> = (0..5).map(|k| Curve::Line { start: corners[k], end: corners[(k + 1) % 5] }).collect();
+    let gusset = profiles::extrude_curves(&outline, [0.0, 1.0, 0.0], 10.0, true).unwrap();
+    let pick = edge_pick("gusset", gusset.nearest_edge(q.into(), 1e-3).unwrap().unwrap().0, q);
+    let weld = saved("fillet", &[("z", 6.0)], vec![("line", vec![pick])], |s| s.face = "flat".into());
+    let built = build_weld(&weld, &[("gusset", &gusset), ("plate", &plate)]).unwrap_or_else(|e| panic!("{e}"));
+    about("a level top before the nose", &built, 432.18, 0.005);
+    let capped = |n: &WeldNotice| matches!(n, WeldNotice::LegCapped { legs, .. } if (legs - 2.94).abs() < 1e-6);
+    assert!(built.notices.iter().any(capped), "{:?}", built.notices);
 }
 
 /// #24180 W134 (S25): a fillet a3 all round the foot of a tray's 1.5 mm rim (its four sides and
@@ -13932,6 +13949,44 @@ fn a_gusset_without_a_nose_is_welded_on_both_sides_up_to_where_its_leg_fits() {
         about(&format!("both sides of a sharp gusset, z{z}"), &got, volume, 0.002);
         assert!(holds(&got, [40.0, 4.5, 0.5]) && holds(&got, [40.0, -4.5, 0.5]), "z{z}: {:?}", got.notices);
         assert!(told_short(&got) && !got.notices.iter().any(|n| matches!(n, WeldNotice::OtherSideNotBuilt { .. })), "z{z}: {:?}", got.notices);
+    }
+    // W794: From/To on one side, z5, from the wall: 50 long from 10 lies clear of the slope, 12.5 * 50; from 40 on past
+    // the tip it ends at 75 as the whole bead does, 12.5 * 35
+    for (extent, volume) in [([10.0, 50.0], 625.0), ([40.0, 60.0], 437.5)] {
+        let start = vec![face_pick_at(&gusset, "gusset", [0.0, 0.0, 40.0])];
+        let s = saved("fillet", &[("z", 5.0)], vec![("line", line.clone()), ("start", start)], |s| {
+            (s.face, s.size_by_leg, s.extent) = ("flat".into(), true, Some(extent));
+        });
+        let got = build_weld(&s, &[("base", &base), ("wall", &wall), ("gusset", &gusset)]).unwrap_or_else(|e| panic!("{extent:?}: {e}"));
+        about(&format!("a sharp gusset, From/To {extent:?}"), &got, volume, 0.002);
+        assert!(!holds(&got, [75.3, 4.5, 0.5]), "{extent:?}: past the slope, {:?}", got.notices);
+    }
+}
+
+/// W797: a gusset without a nose, z5, 12.5 mm2 up to where its leg meets the slope. 80 x 80 in one part with its
+/// plate, which goes on past it all round or ends flush with its back and both its ends: 75 mm, 937.5 (it ran to the
+/// tip, 1000). 200 long and 35 high, a slope of 9.9 degrees, on a plate of its own: 200 - 5 * 200 / 35 = 171.429 mm,
+/// 2142.86 (2500 to the tip).
+#[test]
+fn a_gusset_without_a_nose_in_one_part_or_with_a_low_slope_is_welded_up_to_it_w797() {
+    let gusset = |long: f64, high: f64| cut_along_y(&[[0.0, 0.0], [long, 0.0], [0.0, high]], -4.0, 8.0);
+    let fused = |plate: &Body| solidcraft_kernel::boolean(plate, &gusset(80.0, 80.0), BoolOp::Union).unwrap().unwrap();
+    let wide = fused(&block([-10.0, -50.0, -10.0], [140.0, 50.0, 0.0]));
+    let flush = fused(&block([0.0, -4.0, -10.0], [80.0, 50.0, 0.0]));
+    let (low, plate) = (gusset(200.0, 35.0), block([-10.0, -50.0, -10.0], [220.0, 50.0, 0.0]));
+    let cases = [
+        ("in one part", vec![("gusset", &wide)], 937.5, 75.0),
+        ("in one part, flush", vec![("gusset", &flush)], 937.5, 75.0),
+        ("a low slope", vec![("gusset", &low), ("plate", &plate)], 2142.86, 171.43),
+    ];
+    for (what, parts, volume, end) in cases {
+        let (wall, floor) = (parts[0], parts[parts.len() - 1]);
+        let line = vec![face_pick_at(wall.1, wall.0, [20.0, 4.0, 20.0]), face_pick_at(floor.1, floor.0, [40.0, 30.0, 0.0])];
+        let s = saved("fillet", &[("z", 5.0)], vec![("line", line)], |s| (s.face, s.size_by_leg) = ("flat".into(), true));
+        let got = build_weld(&s, &parts).unwrap_or_else(|e| panic!("{what}: {e}"));
+        about(what, &got, volume, 0.002);
+        assert!(holds(&got, [end - 0.3, 4.5, 0.5]) && !holds(&got, [end + 0.3, 4.5, 0.5]), "{what}: {:?}", got.notices);
+        assert!(told_short(&got) && !got.notices.iter().any(|n| matches!(n, WeldNotice::SizeReduced { .. })), "{what}: {:?}", got.notices);
     }
 }
 

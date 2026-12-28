@@ -14,8 +14,8 @@ use solidcraft_kernel::api::{Loop2, Plane, Region2, Vec2, Vec3};
 use solidcraft_kernel::{Body, BoolOp, EdgeSpec, FaceSpec, FaceSurface, SurfSpec, extrude_planar_regions, sew_touching_traced};
 
 use super::{
-    BuiltWeld, Picked, ROOT_GAP, Result, TOUCH, WeldBuildRefusal, WeldNotice, arr, cross, dot, face_surface, fillet_face, fillet_size, picked,
-    row_of, vadd, vscale, vsub, vunit,
+    BuiltWeld, Picked, ROOT_GAP, Result, TOUCH, WeldBuildRefusal, WeldNotice, arr, cross, dot, face_surface, fillet_face, fillet_size, picked, row_of,
+    vadd, vscale, vsub, vunit,
 };
 use crate::weld::WeldSettings;
 use crate::weld_fillet::{FilletFace, FilletSize, PlacedSection, row_spans};

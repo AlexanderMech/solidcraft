@@ -536,6 +536,10 @@ mod tests {
         assert_eq!(note["code"], "hole_under_toe", "{reply}");
         assert_eq!(note["words"]["part"], "Base", "{reply}");
         assert_eq!(note["values"]["joint"].as_f64(), Some(1.0), "{reply}");
+        // in words once, with the place: the toe 4 out from the web, over the hole's middle (W586)
+        let texts: Vec<&str> = entry["notices"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect();
+        let about: Vec<&&str> = texts.iter().filter(|t| t.contains("hole")).collect();
+        assert!(matches!(about[..], [text] if text.contains("x 8.0 mm, y 9.0 mm, z 8.0 mm")), "{reply}");
         // renamed, the base keeps its geometry and the note names it by its new name
         s.execute("body.rename", &json!({"body":"Base","name":"Plate"})).unwrap();
         let reply = s.execute("weld.status", &json!({"id":id})).unwrap();

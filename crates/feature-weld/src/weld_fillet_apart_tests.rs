@@ -1,7 +1,7 @@
 //! A fillet between two parts that do not quite touch: an 8 mm plate standing on a 5 mm base, legs
 //! 6 along its 40 mm side. Touching, a gap within the silent band, a gap past it (legs grown by
 //! the whole gap), a gap past the standard's limit (ISO 5817 level D; AWS's 5 mm), an overlap,
-//! a leg off its face, a notch under a leg; volumes against (legs² / 2) × 40; the parts
+//! a leg off its face, a notch under a leg built over; volumes against (legs² / 2) × 40; the parts
 //! unchanged; the weld moving and turning with the parts (T216); a tab through a slot welded
 //! round on top in one piece, its corners wrapped (T264); beads along joints over a thick and a
 //! thin part, each gap refused by its own limit and all grown by one silent band.
@@ -259,13 +259,42 @@ fn an_obtuse_corner_at_a_leaning_plate_s_flat_cut_foot_builds() {
 }
 
 #[test]
-fn a_notch_under_a_leg_between_the_joint_s_ends_is_refused() {
+fn a_notch_under_a_leg_between_the_joint_s_ends_is_built_over_w586() {
     // a slot across the base from x 9 to its edge, y 6..8: under the leg on the base (x 4..10),
-    // away from the joint's ends and middle
+    // away from the joint's ends and middle. It leaves the joint whole: 18 x 40 = 720 mm3
     let [base, plate] = parts(0.0, 40.0);
     let base = boolean(&base, &cuboid([9.0, 6.0, -1.0], [31.0, 8.0, 1.0]), BoolOp::Cut).unwrap().unwrap();
     let p = [base, plate];
-    assert!(matches!(weld(&p, &joint(&p, DEFAULT_REACH_MM), &iso()), Err(FilletRefusal::LegPastFace { part: 0, .. })));
+    let w = weld(&p, &joint(&p, DEFAULT_REACH_MM), &iso()).unwrap();
+    check(&w, 6.0, "over a slot");
+    assert!(w.notices.is_empty(), "{:?}", w.notices);
+}
+
+#[test]
+fn past_a_notch_the_legs_that_fit_end_on_the_face_s_own_edge_w586() {
+    // 1 mm under the plate, legs of 35 on a base 30 wide beside it (x 4..34), a slot in it, y 6..8, to 5 from the
+    // plate: the legs that fit are 30, as without the slot (it was 5), and they build, 30 x 30 / 2 x 40 = 18000 mm3.
+    // The same up a plate 30 high over the base (z 1..31) with a window in it from z 6 up: 31 from the root
+    let legs = |p: &[Body; 2], legs: f64| fillet_weld_between([&p[0], &p[1]], &joint(p, DEFAULT_REACH_MM), legs, &flat(), &iso(), Level::C);
+    let [_, tall] = parts(1.0, 60.0);
+    let base = cuboid([-30.0, -30.0, -5.0], [34.0, 30.0, 0.0]);
+    let slotted = boolean(&base, &cuboid([9.0, 6.0, -6.0], [35.0, 8.0, 1.0]), BoolOp::Cut).unwrap().unwrap();
+    let [wide, low] = [cuboid([-30.0, -30.0, -5.0], [60.0, 30.0, 0.0]), cuboid([-4.0, -20.0, 1.0], [4.0, 20.0, 31.0])];
+    let windowed = boolean(&low, &cuboid([-5.0, 6.0, 6.0], [5.0, 8.0, 20.0]), BoolOp::Cut).unwrap().unwrap();
+    for (what, p, off, want) in [
+        ("no slot", [base, tall.clone()], 0, 30.0),
+        ("a slot", [slotted, tall], 0, 30.0),
+        ("low", [wide.clone(), low], 1, 31.0),
+        ("a window", [wide, windowed], 1, 31.0),
+    ] {
+        match legs(&p, 35.0) {
+            Err(FilletRefusal::LegPastFace { part, fits: Some(fits), .. }) => {
+                assert!(part == off && (fits - want).abs() < 1e-3, "{what}: {fits} on part {part}");
+            }
+            got => panic!("{what}: {:?}", got.map(|w| w.legs)),
+        }
+        check(&legs(&p, want).unwrap_or_else(|e| panic!("{what}: {e}")), want, what);
+    }
 }
 
 #[test]

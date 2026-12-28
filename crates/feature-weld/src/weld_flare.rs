@@ -189,6 +189,18 @@ fn past_round(wall: &Seg2, toe: Vec2, zone: f64) -> Result<Option<Region2>> {
     Ok(Some(Region2 { outer: Loop2 { segs }, holes: Vec::new() }))
 }
 
+/// The rounds of `chains` from a hair (`zone`) inside their toes: the face starts level with each round, so
+/// which side of the round a blended toe lies on would hang on rounding.
+pub(crate) fn inside_toes(chains: &mut [Vec<Seg2>; 2], zone: f64) {
+    for chain in chains {
+        if let Some(Seg2::Arc { radius, start, sweep, .. }) = chain.first_mut() {
+            let hair = (zone / *radius).copysign(*sweep);
+            *start += hair;
+            *sweep -= hair;
+        }
+    }
+}
+
 /// The channel between `walls` (left, then right, each from its toe down), open to the side `up`,
 /// filled and swept. `whole`: the parts' own walls they are cut from, past the toes too. A depth lies at the
 /// face, the root under it left open, not from the root up as in a cut groove: ISO 2553:2019 Table 6 No. 1.6 and
@@ -205,15 +217,7 @@ fn filled(
     let zone = zone()?;
     let mut chains = walls.map(<[Seg2]>::to_vec);
     if options.run_out.is_some() {
-        // the face starts level with each round, so which side of the round a blended toe lies on would
-        // hang on rounding: the round is taken from a hair (the zone tolerance) inside its toe
-        for chain in &mut chains {
-            if let Some(Seg2::Arc { radius, start, sweep, .. }) = chain.first_mut() {
-                let hair = (zone / *radius).copysign(*sweep);
-                *start += hair;
-                *sweep -= hair;
-            }
-        }
+        inside_toes(&mut chains, zone);
     }
     let fill = match fill_channel(&chains[0], &chains[1], None, options)? {
         Ok(f) => f,

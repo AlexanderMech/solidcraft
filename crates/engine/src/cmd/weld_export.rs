@@ -205,6 +205,8 @@ fn csv(entries: &[Entry]) -> (String, usize) {
     header.extend(NDT_COLUMNS.iter().map(|method| format!("ndt_{}_percent", method.to_ascii_lowercase())));
     header.extend(["ndt_note", "filler", "tail_text", "status", "status_reason"].map(String::from));
     header.extend(LATER_SIZE_COLUMNS.iter().map(|key| format!("size_{key}_mm")));
+    header.push("spots_or_studs".to_owned());
+    header.push("root_insert".into());
     let mut out = header.iter().map(|name| quote(name)).collect::<Vec<_>>().join(",");
     out.push('\n');
     let mut rows = 0;

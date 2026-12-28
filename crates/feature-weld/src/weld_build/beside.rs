@@ -9,7 +9,10 @@ use std::collections::BTreeMap;
 use solidcraft_kernel::api::Vec3;
 use solidcraft_kernel::{Body, BoolOp};
 
-use super::{BuiltWeld, GAP_SLACK, OFF_JOINT, PICK_SNAP, Picked, TOUCH, WeldNotice, arr, build_weld, cross, crossing, dot, face_at, fillet_joints, find_joints, holds, merged, on_face, picked, picked_as_saved, row_of, to_segment, vadd, vscale, vsub, vunit};
+use super::{
+    BuiltWeld, GAP_SLACK, OFF_JOINT, PICK_SNAP, Picked, TOUCH, WeldNotice, arr, build_weld, cross, crossing, dot, face_at, fillet_joints, find_joints,
+    holds, merged, on_face, picked, picked_as_saved, row_of, to_segment, vadd, vscale, vsub, vunit,
+};
 use crate::weld::{WeldPick, WeldSettings};
 use crate::weld_fillet::{FilletNotice, FilletPick};
 use crate::weld_joints::{DEFAULT_REACH_MM, FoundJoint, JointKind, max_gap};
@@ -297,6 +300,15 @@ fn flush_pair(s: &WeldSettings, line: &[Picked], parts: &[(&str, &Body)]) -> Opt
     None
 }
 
+/// Whether an edge between `faces` of `body` may stand on a flat face looking `up`: one of its own faces looks back at
+/// that face, or is not flat.
+fn stands_on(body: &Body, faces: &[u32], up: [f64; 3]) -> bool {
+    faces.iter().any(|&f| {
+        let normal = body.face_plane_normal(f as usize).ok().flatten();
+        normal.is_none_or(|n| dot(n.value, up) < SAME_WAY - 1.0)
+    })
+}
+
 /// Whether the box of `body` comes within the widest gap joints are looked for in of the box of `foot`.
 fn is_near(body: &Body, foot: &[[f64; 3]]) -> bool {
     let Ok(b) = body.exact_bounds() else { return false };
@@ -542,6 +554,12 @@ fn over_pieces(parts: &[(&str, &Body)], pair: [[f64; 3]; 2]) -> Option<Vec<Stret
     let mut all = stretches(parts, &foot, pair);
     all.retain(|t| t.pair[1].part == under);
     Some(all)
+}
+
+/// The pieces of the face under the wall at the joint `pair` ([`over_pieces`]), each picked beside the wall.
+pub(super) fn pieces_under(parts: &[(&str, &Body)], pair: [[f64; 3]; 2]) -> Option<Vec<Picked>> {
+    let all = over_pieces(parts, pair).filter(|all| all.len() > 1)?;
+    Some(all.into_iter().map(|t| t.pair[1]).collect())
 }
 
 /// The joints of each of `sides`, round a foot and its wall first, on every piece of the face under it.

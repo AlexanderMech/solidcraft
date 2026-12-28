@@ -18,7 +18,9 @@ use solidcraft_kernel::{Body, FaceSurface, extrude_planar_regions, face_surface}
 use solidcraft_weld_curved::{Ends, Finish, Joint, Size, fillet_sewn_ended};
 
 use super::direct::{self, BESIDE};
-use super::{Ring, TOUCH, all_touch, arr, cross, curved, dot, toe_openings, vadd, vscale, vsub, vunit};
+use super::{BuiltWeld, Ring, TOUCH, WeldNotice, all_touch, arr, cross, curved, dot, picked, toe_openings, vadd, vscale, vsub, vunit};
+use crate::weld::WeldSettings;
+use crate::weld_contact::fillet_legs;
 use crate::weld_fillet::FilletFace;
 
 type P3 = [f64; 3];
@@ -28,7 +30,7 @@ const PLACES: u32 = 256;
 /// How thick a stand-in is, and how far it goes on past a leg (mm).
 const STAND_IN: f64 = 10.0;
 
-/// A plate's own edge: a point of it, the unit way out over it.
+/// A plate's own edge: a point of it and the unit way out over it.
 struct Side {
     at: P3,
     out: P3,
@@ -352,3 +354,79 @@ pub(super) fn under_root(bodies: &[&Body], below: usize, face: usize, points: &[
     floor([origin, x, y, skin.off([0.0; 2])], [u0 - long, v0 - long], [u1 + long, v1 + long], &sides)
 }
 
+/// Tells once where the leg of `built`'s beads on a plate ends at the plate's own edge short of the size asked.
+pub(super) fn told(s: &WeldSettings, parts: &[(&str, &Body)], built: &mut BuiltWeld) {
+    let smaller = |n: &WeldNotice| matches!(n, WeldNotice::SizeReduced { .. } | WeldNotice::LegCapped { .. });
+    if s.weld_type != "fillet" || built.notices.iter().any(smaller) {
+        return;
+    }
+    let Ok(size) = super::fillet_size(s) else { return };
+    let least = fillet_legs(size, super::fillet_face(s)).into_iter().fold(f64::INFINITY, f64::min);
+    let bodies: Vec<&Body> = parts.iter().map(|(_, body)| *body).collect();
+    let mut places: Vec<String> = Vec::new();
+    for (name, plate) in parts {
+        let beads = built.bodies.iter().filter(|bead| !super::boxes_beyond(bead, plate, TOUCH));
+        for bead in beads {
+            for face in 0..plate.face_count() {
+                let Some(skin @ Skin::Flat { .. }) = toe_openings::skin(plate, face) else { continue };
+                let on: Vec<(Vec<u32>, Vec<[f64; 2]>)> = bead
+                    .edge_faces_and_points()
+                    .iter()
+                    .filter_map(|(faces, points)| {
+                        let points: Vec<P3> = points.iter().map(|p| arr(*p)).collect();
+                        Some((faces.clone(), skin.drawn(&points, super::END_FIT)?))
+                    })
+                    .collect();
+                if on.is_empty() {
+                    continue;
+                }
+                let lies = |side: &Side, at: [f64; 2]| side.room(skin.at(at)).abs() <= super::END_FIT;
+                let met = own_edges(plate, face).into_iter().filter(|side| on.iter().flat_map(|(_, line)| line).any(|&at| lies(side, at))).collect();
+                let sides = ending(&bodies, met);
+                // (a toe along a rim lies on several sides, one after the other)
+                let ended = |at: [f64; 2]| sides.iter().any(|side| lies(side, at));
+                let short = on.iter().filter(|(_, line)| line.iter().all(|&at| ended(at)) && track::length(line) > 2.0 * TOUCH).filter_map(
+                    |(faces, line)| {
+                        let (at, way) = track::along(line, 0.5 * track::length(line))?;
+                        // (a square end flush with the plate's side is no toe: a weld shorter than its leg is not told)
+                        if toe_openings::at_end(bead, faces, &skin, at) {
+                            return None;
+                        }
+                        let (_, long) = toe_openings::laid(bead, &skin, at, way)?;
+                        (ended(at) && long < least - TOUCH).then_some((long, skin.at(at)))
+                    },
+                );
+                if let Some((_, at)) = short.min_by(|a, b| a.0.total_cmp(&b.0)) {
+                    let [x, y, z] = at.map(|v| (10.0 * v).round() / 10.0 + 0.0);
+                    let place = format!("{name} near x {x:.1} mm, y {y:.1} mm, z {z:.1} mm");
+                    if !places.contains(&place) {
+                        places.push(place);
+                    }
+                }
+            }
+        }
+    }
+    if !places.is_empty() {
+        built.notices.push(WeldNotice::Curved(format!("{FOLLOWS} {}.", places.join("; "))));
+    }
+}
+
+/// How that notice starts; the plates and the places follow.
+pub(super) const FOLLOWS: &str = "The leg is shorter where the plate ends: it follows the edge there, and the rest has the size asked. The edge of";
+
+/// Whether a joint the fillet `s` picks is one of these: its lengths are then cut from its whole bead.
+pub(super) fn picked_so(s: &WeldSettings, parts: &[(&str, &Body)]) -> bool {
+    let of = |pick: &super::FilletPick| -> Option<bool> {
+        let (pair, on) = super::joint_faces(pick, parts)?;
+        let size = super::fillet_size(s).ok()?;
+        if let Some(ring) = super::ring_at(pair, on, parts) {
+            let bodies: Vec<&Body> = parts.iter().map(|(_, body)| *body).collect();
+            let legs = fillet_legs(size, super::fillet_face(s));
+            let (plate, face, _) = on[ring.flat];
+            let legs = [legs[1 - ring.flat], legs[ring.flat]];
+            return Some(round(&bodies, parts.get(plate)?.1, face, &ring, legs, super::fillet_face(s)).is_some());
+        }
+        Some(super::corner_with_openings(pair, on, parts, size, super::fillet_face(s), None, false)?.follow.is_some())
+    };
+    picked(s, "line", parts).is_ok_and(|line| super::fillet_joints(&line, parts).0.iter().any(|pick| of(pick) == Some(true)))
+}

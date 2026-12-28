@@ -12,8 +12,11 @@ use cad_geom::det::DetMath;
 use solidcraft_geom::Vec3Geom as _;
 use solidcraft_kernel::api::Vec3;
 use solidcraft_kernel::bead::{self, End};
-use solidcraft_kernel::{Body, EdgeCurveKind, FaceSurface, KernelError, face_surface, map_on_threads};
-use solidcraft_weld_curved::{Bead, Corner, Cover, Ends, Finish, HOLLOW_LEFT, Joint, Refusal, Sewn, Size, corner, fillet_sewn_ended, slack};
+use solidcraft_kernel::{Body, EdgeCurve, EdgeCurveKind, FaceSurface, KernelError, face_surface, map_on_threads};
+use solidcraft_weld_curved::{
+    Bead, Corner, Cover, Ends, Finish, HOLLOW_LEFT, Joint, Length, Refusal, Sewn, Size, corner, fillet_length_sewn, fillet_sewn_ended, shaped_end,
+    slack,
+};
 
 use super::clear::Under;
 use super::contact::{JointRun, ModelSnapshot, WeldTask, contact_edges, joint_runs, lost_picks, snapshot};
@@ -706,6 +709,34 @@ fn sew_roots(
         .collect();
     roots.sort_by_key(|(i, _)| *i);
     Ok(roots.into_iter().map(|(_, r)| r).collect())
+}
+
+/// What a length of the weld covers of one of a joint's roots ([`Lengths::bead`]): the root's place, whether
+/// its parameter rises the way the length runs, and the stretch, with the length's shaped ends on it.
+pub(super) struct Covered {
+    pub(super) root: usize,
+    pub(super) rises: bool,
+    pub(super) length: Length,
+}
+
+/// A joint as its whole bead is laid along it, for sewing lengths of the weld on their own.
+pub(super) struct Lengths<'a> {
+    parents: Vec<&'a Body>,
+    joint: Arc<JointRead>,
+    /// Each root's ends and size as the whole bead has them there.
+    ends: Vec<Ends>,
+    sizes: Vec<Size>,
+    under: Vec<Option<Under>>,
+    /// Deep penetration: the bead lies in the parts on purpose.
+    fused: bool,
+}
+
+impl<'a> Lengths<'a> {
+    /// Each root's curve, in the roots' order.
+    pub(super) fn curves(&self) -> Vec<Option<EdgeCurve>> {
+        self.joint.roots.iter().map(|r| self.parents.get(r.rest)?.edge_curve(r.edge)).collect()
+    }
+
 }
 
 /// `sewn`, a bead along `root`, cut off at the other parts, and which of the parts (`covers`) nothing of it

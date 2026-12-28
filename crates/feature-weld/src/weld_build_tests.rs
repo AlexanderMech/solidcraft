@@ -24408,7 +24408,7 @@ fn an_intermittent_fillet_over_an_opening_in_its_base_lies_along_the_whole_joint
 
 
 /// T345: a weld type that has no length to lay intermittent lengths along builds whole from a
-/// record that saves them, with a notice: surfacing (built by the shared path).
+/// record that saves them, with a notice: a smooth surfacing layer (built by the shared path).
 #[test]
 fn intermittent_lengths_on_a_weld_that_builds_none_are_a_notice() {
     let spans = Some(WeldSpans { count: 2, length_mm: 10.0, pitch_mm: 30.0 });

@@ -105,6 +105,34 @@ fn a_weld_on_another_placement_of_a_flat_sheet_is_hidden() {
     assert!(why.as_ref().is_some_and(|w| w.contains(&sheet) && w.contains("unfolded flat by `Unfold1`")), "{why:?}");
 }
 
+/// W873, H18: a surfacing layer inside a contour is hidden with its sheet unfolded flat, never laid on the flat. Not
+/// unfolded, it is only lost here: its sketch is not in this model.
+#[test]
+fn a_layer_inside_a_contour_is_hidden_with_its_sheet_unfolded_w873d() {
+    let state = evaluated(tee(-4.0, 60.0)).state();
+    let plate = part(&state, 1);
+    let at = [-15.0, 0.0, 8.0];
+    let settings = WeldSettings {
+        weld_type: "surfacing".into(),
+        size: [("t".to_owned(), 3.0)].into_iter().collect(),
+        picks: [("area".to_owned(), vec![face(plate, face_at(&plate.body, UP, at), at)])].into_iter().collect(),
+        path: Some(crate::weld::WeldPath { sketch: 7, curves: Vec::new(), contours: vec![vec!["c1".into()]] }),
+        ..WeldSettings::default()
+    };
+    let record: WeldRecord = serde_json::from_value(json!({"id": 1, "number": 1, "settings": settings, "symbol": null})).unwrap();
+    for flat in [true, false] {
+        let mut features = tee(-4.0, 60.0);
+        if flat {
+            features.push(json!({"id": 9, "name": "Unfold1", "type": "sheet_unfold", "body": plate.name}));
+        }
+        let features = serde_json::from_value(Value::Array(features)).unwrap();
+        let mut doc = crate::Document { features, welds: vec![record.clone()], ..crate::Document::default() };
+        let followed = follow_document(&mut doc, &state);
+        let hidden = matches!(&followed[0].status, WeldStatus::Suppressed(why) if why.contains("unfolded flat by `Unfold1`"));
+        assert_eq!((hidden, followed[0].built.is_some()), (flat, false), "{:?}", followed[0].status);
+    }
+}
+
 #[test]
 fn a_fillet_follows_its_named_faces_when_its_parts_change() {
     let before = evaluated(tee(-4.0, 60.0)).state();

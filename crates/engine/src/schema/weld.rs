@@ -441,6 +441,33 @@ mod tests {
         v["weld_execution_class"] = json!("EXC9");
         assert_eq!(solidcraft_doc::format::read(&v.to_string()).unwrap().weld_execution_class, None);
     }
+    /// W66: the next and previous weld go round the design's welds in its order, from the weld
+    /// named or, with none named, from the ends; a design with no weld and a weld that is not
+    /// there are refused, and nothing in the design changes.
+    #[test]
+    fn weld_next_and_previous_go_round_the_designs_welds() {
+        let mut s = Session { param_check: ParamCheck::Strict, ..Default::default() };
+        assert_keys(input_schema_for::<WeldStepParams>(), &["id"]);
+        let schema = serde_json::to_value(output_schema_for::<WeldStepped>()).unwrap();
+        assert!(s.execute("weld.next", &json!({})).is_err(), "no weld to go to");
+        for n in 0..3 {
+            let weld = crate::tests::tee_weld(&mut s, n, json!({}));
+            s.execute("weld.create", &weld).unwrap();
+        }
+        let ids: Vec<u64> = s.doc.welds.iter().map(|w| w.id).collect();
+        let (doc, undo) = (s.doc.clone(), s.undo.len());
+        // three welds in a ring, W1 to W3: from none, the ends; from W3 on, W1; from W1 back, W3
+        for (from, next, previous) in [(None, 1, 3), (Some(0), 2, 3), (Some(1), 3, 1), (Some(2), 1, 2)] {
+            let from = from.map(|i: usize| ids[i]);
+            for (command, place) in [("weld.next", next), ("weld.previous", previous)] {
+                let r = s.execute(command, &json!({ "id": from })).unwrap();
+                assert_eq!(r, json!({"id": ids[place - 1], "number": format!("W{place}"), "place": place, "count": 3}), "{command} from {from:?}");
+                assert!(conforms(&schema, &schema, &r), "{r}");
+            }
+        }
+        assert!(s.execute("weld.next", &json!({"id": 999_999})).is_err());
+        assert_eq!((&s.doc, s.undo.len()), (&doc, undo), "nothing in the design changes");
+    }
     /// T355: a fillet's leg up to a plate's edge is measured once, as a number; nothing is saved,
     /// and a pick that tells no one leg is refused in words.
     #[test]
@@ -2375,6 +2402,58 @@ pub struct WeldPickSource {
     pub system: Option<String>,
 }
 
+/// A weld's symbol as weld.create takes it.
+#[derive(JsonSchema)]
+#[schemars(untagged)]
+pub enum SymbolGiven {
+    ByHand(SymbolValues),
+    Whole(SymbolSchema),
+}
+/// Values set on the symbol alone.
+#[derive(JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SymbolValues {
+    /// The values set; {} clears them all.
+    pub by_hand: SymbolByHandParams,
+}
+/// What is left out follows the weld as it is built.
+#[derive(JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SymbolByHandParams {
+    pub arrow_side: Option<SymbolSideByHand>,
+    pub other_side: Option<SymbolSideByHand>,
+    /// The all-around circle is there or not.
+    pub all_round: Option<bool>,
+    /// The lengths on one side opposite the spaces on the other, or not; both sides need a pitch.
+    pub staggered: Option<bool>,
+    /// The field weld flag is there or not.
+    pub field: Option<bool>,
+    /// The whole tail; null: none.
+    pub tail: Option<String>,
+}
+/// One side of the symbol. Each value: left out, as the weld is built; null, left off the symbol.
+#[derive(JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SymbolSideByHand {
+    /// fillet, square_butt, single_v_butt, single_bevel_butt, v_broad_root_butt,
+    /// bevel_broad_root_butt, single_u_butt, single_j_butt, flare_v_butt, flare_bevel_butt, edge, plug,
+    /// spot, resistance_spot, seam, resistance_seam, stake, stud, surfacing, backing_run,
+    /// backing_strip or melt_through; null: no sign on this side.
+    pub sign: Option<String>,
+    pub size: Option<SymbolSize>,
+    /// The length, or each length's, mm.
+    pub length_mm: Option<f64>,
+    /// How many lengths, or spots, studs or round plugs in a row, 2 or more; beside a pitch.
+    pub count: Option<u16>,
+    /// Centre to centre, mm; null: continuous.
+    pub pitch_mm: Option<f64>,
+    pub contour: Option<Contour>,
+    /// A groove's root gap, mm.
+    pub gap_mm: Option<f64>,
+    /// A groove's included angle, degrees.
+    pub angle_deg: Option<f64>,
+}
+
 /// Optional manufacturing symbol, independent of bead geometry.
 #[derive(JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -2823,6 +2902,29 @@ pub struct WeldSymbolVisibilityParams {
 pub struct WeldSymbolVisibility {
     pub changed: Vec<u64>,
     pub visible: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_warnings: Vec<String>,
+}
+/// Step to the next or previous weld (W66).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct WeldStepParams {
+    /// The weld to step from, by the identity weld.create returned; left out: the first weld for
+    /// weld.next, the last for weld.previous.
+    pub id: Option<u64>,
+}
+/// The weld stepped to.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct WeldStepped {
+    /// Weld identity.
+    pub id: u64,
+    /// Visible weld number, W1, W2, etc.
+    pub number: String,
+    /// Its place among the design's welds, from 1.
+    pub place: usize,
+    /// How many welds the design has.
+    pub count: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub param_warnings: Vec<String>,
 }

@@ -50,6 +50,7 @@ fn settings(state: &WeldPanelState, sized: bool) -> weld::Result<solidcraft_engi
                 let (key, value) = match state.weld_type {
                     WeldType::Spot | WeldType::Stud => ("d", &state.size.d),
                     WeldType::Surfacing => ("t", &state.size.t),
+                    WeldType::Edge => ("s", &state.size.s),
                     _ => ("w", &state.size.w),
                 };
                 if let Some(value) = state.mm(value) {
@@ -94,7 +95,7 @@ fn settings(state: &WeldPanelState, sized: bool) -> weld::Result<solidcraft_engi
         None => None,
     };
     // the spots where they are, for a row labelled once (`WeldSettings::spot_row`)
-    let spot_picks: Vec<solidcraft_engine::doc::weld::WeldPick> = if state.weld_type == WeldType::Spot && state.spots_grouped {
+    let spot_picks: Vec<solidcraft_engine::doc::weld::WeldPick> = if state.weld_type == WeldType::Spot {
         state.spot_points.iter().filter_map(|p| serde_json::from_value(serde_json::json!({ "point": p })).ok()).collect()
     } else {
         Vec::new()
@@ -234,6 +235,51 @@ pub(crate) fn root_sign(state: &WeldPanelState) -> Option<weld::RootSign> {
     state.root_insert().map(|insert| if insert == "spacer" { weld::RootSign::Spacer } else { weld::RootSign::Insert })
 }
 
+/// How the weld's face is finished after welding, by its saved name; none on a type that takes no contour.
+pub(crate) fn finishing(state: &WeldPanelState) -> Option<&str> {
+    let faced = matches!(state.weld_type, WeldType::Fillet | WeldType::Butt | WeldType::Edge | WeldType::Plug);
+    Some(state.finishing.as_str()).filter(|method| faced && !method.is_empty())
+}
+
+/// The methods of finishing the symbol shows, each with its letter, which is empty where the standard shows only that
+/// there is one: none while they show on no side ([`solidcraft_feature_weld::symbol_standard::Standard::shows_finishing`]).
+pub(crate) fn finishings(state: &WeldPanelState) -> &'static [(&'static str, &'static str)] {
+    let Ok(convention) = convention(state) else { return &[] };
+    let standard = convention.standard();
+    let shows = |symbol: weld::Weld| [symbol.arrow_side, symbol.other_side].into_iter().flatten().any(|side| standard.shows_finishing(&side));
+    if settings(state, false).and_then(|s| s.symbol()).is_ok_and(shows) { standard.rules.finishing } else { &[] }
+}
+
+/// What the symbol's standard has no sign for of the weld previewed, or asks beside it
+/// (`WeldSettings::standard_told`), for the user.
+pub(crate) fn standard_told(state: &WeldPanelState) -> Vec<String> {
+    let Some(settings) = settings(state, true).ok().filter(|s| s.standard_tells()) else { return Vec::new() };
+    let Ok(symbol) = drawn(state) else { return Vec::new() };
+    settings.standard_told(&symbol, state.unit.1).iter().map(|what| tr!("ui.weld.notice.standard", what = what)).collect()
+}
+
+/// Whether the tail's items stand below one another (W550): as set on this weld, else as the design has it.
+pub(crate) fn tail_lines(state: &WeldPanelState) -> bool {
+    state.symbol_look.tail_lines.unwrap_or(state.design_tail_lines)
+}
+
+/// Sets [`tail_lines`]; as the design has it, nothing is saved on the weld.
+pub(super) fn set_tail_lines(state: &mut WeldPanelState, on: bool) {
+    state.symbol_look.tail_lines = (on != state.design_tail_lines).then_some(on);
+}
+
+/// The items of the tail of `record`, this weld's symbol (`WeldSettings::tail_items`).
+pub(crate) fn tail_items(state: &WeldPanelState, record: &weld::Weld) -> Vec<String> {
+    let tail = record.tail.as_deref().zip(settings(state, false).ok());
+    tail.map(|(tail, settings)| settings.tail_items(tail)).unwrap_or_default()
+}
+
+/// Whether the symbol's tail has two items or more, for a choice of how they stand: the bare symbol's while a size
+/// box holds no number, so the choice does not come and go as a size is typed.
+pub(super) fn tail_has_items(state: &WeldPanelState) -> bool {
+    drawn(state).ok().or_else(|| basic(state)).is_some_and(|record| tail_items(state, &record).len() > 1)
+}
+
 /// The symbol with its lettering as high as the panel's text (the tests' check of its labels).
 #[cfg(test)]
 pub(super) fn drawing(ui: &Ui, record: &weld::Weld, state: &WeldPanelState, t: &Tokens) -> weld::Result<weld::Drawing> {
@@ -308,7 +354,8 @@ pub(super) fn paint(ui: &Ui, rect: Rect, state: &WeldPanelState, t: &Tokens) -> 
     };
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let ink = if defined { t.form_ink } else { t.form_dim };
-    // at its own scale where it fits; a symbol wider than the box (a long tail) is made to fit
+    // at its own scale where it fits; a symbol wider than the box (a long tail), or higher with the
+    // tail's items below one another or with two lines (W51), is made to fit
     let fit = crate::weld_symbol_paint::centre_in_rect(&drawing, inner, scale(inner.height(), t), &painter)
         .filter(|fit| fit.size.x <= inner.width())
         .or_else(|| crate::weld_symbol_paint::fit_into_rect(&drawing, inner, &painter));

@@ -1947,6 +1947,7 @@ fn asked<'p>(s: &WeldSettings, parts: &[(&str, &'p Body)], foot: &Foot, size: Fi
         family: Family::of_weld(&s.symbol_standard, s.quality.as_deref()),
         level,
         concavity: s.tolerances.get(crate::weld_tolerance::Deviation::Concavity.key()).copied(),
+        convexity: s.tolerances.get(crate::weld_tolerance::Deviation::Convexity.key()).copied(),
         second: None,
     }
 }

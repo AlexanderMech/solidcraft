@@ -207,6 +207,8 @@ pub struct FilletWeld<'a> {
     /// The user's own Concavity band for this weld (Q135), in place of the standard's silent
     /// value; none: the standard's.
     pub concavity: Option<f64>,
+    /// The same for a convex face's height over the line between its toes.
+    pub convexity: Option<f64>,
     /// The second half's face, the half from the chord's middle to the second toe (W23); none:
     /// `face` is one arc between the toes. Some: `face` is the first half's.
     pub second: Option<FilletFace>,
@@ -280,7 +282,8 @@ pub enum FilletNotice {
     OtherSideIsAnotherEdge { joint: usize },
     /// The convex face's height `height` passes `limit`, the largest `source` allows for this weld's
     /// face width on joint `joint`: the one arc's (`half` none), or the first or second half's
-    /// (`half` 1 or 2, W23), each held to the whole face's limit.
+    /// (`half` 1 or 2, W23), each held to the whole face's limit. Within the standard, but past the
+    /// value the user set for the weld (W31): that value, and [`OWN_TOLERANCE`] as `source`.
     ConvexityPastStandard {
         joint: usize,
         height: f64,
@@ -2189,7 +2192,7 @@ pub(crate) fn tubes_told(parts: &[&Body], roots: &[([(usize, usize); 2], [f64; 2
 /// takes the throat below it ([`concavity`]). None refuses.
 fn angle_notices(weld: &FilletWeld, size: Size, face: BeadFace, angles: &[JointAngle], notices: &mut Vec<FilletNotice>) {
     angles_told(angles, notices);
-    crowns((weld.family, weld.level), size, face, angles, notices);
+    crowns((weld.family, weld.level), weld.convexity, size, face, angles, notices);
     let concave = match face {
         BeadFace::Arc(s) => s < 0.0,
         BeadFace::Halves(halves) => halves.iter().any(|&s| s < 0.0),
@@ -2204,15 +2207,16 @@ fn angle_notices(weld: &FilletWeld, size: Size, face: BeadFace, angles: &[JointA
     }
 }
 
-/// [`angle_notices`]' of a convex face, or of each convex half of one, at the `level` of a weld's standard.
-fn crowns(standard: (Family, Level), size: Size, face: BeadFace, angles: &[JointAngle], notices: &mut Vec<FilletNotice>) {
+/// [`angle_notices`]' of a convex face, or of each convex half of one, at the `level` of a weld's standard
+/// (`own`: as [`FilletWeld::convexity`]).
+fn crowns(standard: (Family, Level), own: Option<f64>, size: Size, face: BeadFace, angles: &[JointAngle], notices: &mut Vec<FilletNotice>) {
     let heights = match face {
         BeadFace::Arc(s) => vec![(s, None)],
         BeadFace::Halves([first, second]) => vec![(first, Some(1)), (second, Some(2))],
     };
     for (height, half) in heights.into_iter().filter(|&(h, _)| h > 0.0) {
         for &JointAngle { angle, joint, .. } in angles {
-            convexity(standard, built_width(size, face, angle), height, half, joint, notices);
+            convexity(standard, own, built_width(size, face, angle), height, half, joint, notices);
         }
         notices.dedup();
         toes(standard, size, face, (height, half), angles, notices);
@@ -2221,7 +2225,7 @@ fn crowns(standard: (Family, Level), size: Size, face: BeadFace, angles: &[Joint
 
 /// [`crowns`] of a bead laid across a gap ([`crate::weld_fillet_apart`]), as joint 1: its faces `angle` (radians)
 /// apart, `legs` as laid and a face, or two halves on them in their order, as laid.
-pub(crate) fn crown_told(standard: (Family, Level), legs: [f64; 2], faces: &[FilletFace], angle: f64) -> Vec<FilletNotice> {
+pub(crate) fn crown_told(standard: (Family, Level), own: Option<f64>, legs: [f64; 2], faces: &[FilletFace], angle: f64) -> Vec<FilletNotice> {
     let sagitta = |face: &FilletFace| match *face {
         FilletFace::Flat => 0.0,
         FilletFace::Convex { height } => height,
@@ -2232,7 +2236,7 @@ pub(crate) fn crown_told(standard: (Family, Level), legs: [f64; 2], faces: &[Fil
         _ => BeadFace::Arc(faces.first().map_or(0.0, sagitta)),
     };
     let mut notices = Vec::new();
-    crowns(standard, Size::Legs(legs), face, &[JointAngle { angle, range: [angle; 2], joint: 1, tee: false, beta: None }], &mut notices);
+    crowns(standard, own, Size::Legs(legs), face, &[JointAngle { angle, range: [angle; 2], joint: 1, tee: false, beta: None }], &mut notices);
     notices
 }
 
@@ -2553,11 +2557,25 @@ fn built_width(size: Size, face: BeadFace, angle: f64) -> f64 {
     }
 }
 
+/// What a notice names in place of a standard where only the value the user set for the weld is passed.
+pub(crate) const OWN_TOLERANCE: crate::weld_build::Fixed = "the weld's own tolerance";
+
 /// The notice for a convex face (or its half `half`) of `height` past the standard for a face
-/// `width` wide on joint `joint`.
-fn convexity((family, level): (Family, Level), width: f64, height: f64, half: Option<u8>, joint: usize, notices: &mut Vec<FilletNotice>) {
+/// `width` wide on joint `joint`, or past the user's `own` value where set.
+fn convexity(
+    (family, level): (Family, Level),
+    own: Option<f64>,
+    width: f64,
+    height: f64,
+    half: Option<u8>,
+    joint: usize,
+    notices: &mut Vec<FilletNotice>,
+) {
     let (limit, source) = convexity_limit(family, level, width);
-    if height > limit {
+    let silent = own.unwrap_or(limit);
+    if height > silent {
+        // (past both, the standard's limit is told)
+        let (limit, source) = if height > limit { (limit, source) } else { (silent, OWN_TOLERANCE) };
         notices.push(FilletNotice::ConvexityPastStandard { joint, height, limit, source, half });
     }
 }
@@ -3172,6 +3190,7 @@ mod tests {
             family: Family::Iso,
             level: Level::C,
             concavity: None,
+            convexity: None,
             second: None,
         }
     }

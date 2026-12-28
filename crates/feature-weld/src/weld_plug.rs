@@ -676,21 +676,41 @@ fn longest_slot(thickness: f64) -> f64 {
 /// The hole of `part` with face `wall`, read from each end: the part's thickness, the hole's width there and,
 /// where it is not round, its length. Empty where it cannot be read.
 fn hole_sizes(part: &Body, wall: usize, tol: f64) -> Vec<(f64, f64, Option<f64>)> {
-    let size = |hole: Hole| {
-        if let Some(rim) = round_loop(part, &hole.bottom_loop).ok()? {
-            return Some((hole.thickness, 2.0 * rim.first()?.radius, None));
+    holes_over(part, None, Some(wall), tol).unwrap_or_default().iter().filter_map(|hole| hole_size(part, hole)).collect()
+}
+
+/// [`hole_sizes`] of one `hole`, at its bottom face.
+fn hole_size(part: &Body, hole: &Hole) -> Option<(f64, f64, Option<f64>)> {
+    if let Some(rim) = round_loop(part, &hole.bottom_loop).ok()? {
+        return Some((hole.thickness, 2.0 * rim.first()?.radius, None));
+    }
+    // (each edge's two ends and seven points between: a slot's straight sides give its width)
+    let mut points = Vec::new();
+    for &e in &hole.bottom_loop {
+        for k in 0..=8 {
+            points.push(solidcraft_kernel::datum::point_along_edge(part, e, f64::from(k) / 8.0).ok()?.0.into());
         }
-        // (each edge's two ends and seven points between: a slot's straight sides give its width)
-        let mut points = Vec::new();
-        for &e in &hole.bottom_loop {
-            for k in 0..=8 {
-                points.push(solidcraft_kernel::datum::point_along_edge(part, e, f64::from(k) / 8.0).ok()?.0.into());
-            }
-        }
-        let [width, length] = cad_geom::vector::narrowest_span(&points, hole.up)?;
-        Some((hole.thickness, width, Some(length)))
-    };
-    holes_over(part, None, Some(wall), tol).unwrap_or_default().into_iter().filter_map(size).collect()
+    }
+    let [width, length] = cad_geom::vector::narrowest_span(&points, hole.up)?;
+    Some((hole.thickness, width, Some(length)))
+}
+
+/// How wide the hole of `top` with face `wall` is where it meets `below` (the faying surface), whether it is
+/// a slot, not round, and how long a slot is from end to end: what a plug weld's symbol gives (ISO 2553:2019 5.6,
+/// 5.7; JIS Z 3021:2016 5.7). None where a part stands in the hole, in a curved plate, and for a hole that cannot
+/// be read.
+pub fn faying_width(top: &Body, below: &Body, wall: usize) -> Option<(f64, bool, Option<f64>)> {
+    let hole = find_hole(top, below, wall, profiles::zone_tolerance().ok()?).ok().filter(|hole| hole.room.is_none())?;
+    hole_size(top, &hole).map(|(_, width, length)| (width, length.is_some(), length))
+}
+
+/// Where the round hole of `top` with face `wall` meets `below`: the middle of its rim there, the way up out of it, and its
+/// diameter. None where [`faying_width`] has none, and for a slot.
+pub(crate) fn round_mouth(top: &Body, below: &Body, wall: usize) -> Option<([f64; 3], [f64; 3], f64)> {
+    let hole = find_hole(top, below, wall, profiles::zone_tolerance().ok()?).ok().filter(|hole| hole.room.is_none())?;
+    let rim = round_loop(top, &hole.bottom_loop).ok()??;
+    let first = rim.first()?;
+    Some((first.center.into(), hole.up, 2.0 * first.radius))
 }
 
 /// How the hole of `part` with face `wall` is past what the standard allows a plug or slot weld, in words

@@ -587,6 +587,16 @@ fn a_lid_let_in_a_folded_box_is_welded_all_round_w419() {
         assert_eq!(cap.len(), 1);
         near(cap[0].volume_at(1e-9).unwrap(), 2.0 * (115.8 + 85.8) * segment(2.2, 0.55), "the cap round the lid");
     }
+    // (a thickness `s` is in the symbol alone there, and told: W639)
+    let around = |size: &[(&str, f64)]| WeldSettings {
+        weld_type: "edge".into(),
+        all_around: true,
+        size: size.iter().map(|&(key, v)| (key.to_owned(), v)).collect(),
+        picks: [("line".to_owned(), vec![near_edge.clone()])].into_iter().collect(),
+        ..WeldSettings::default()
+    };
+    let told = |s: &WeldSettings| build_weld(s, &parts).unwrap().notices.iter().any(|n| format!("{n:?}").contains("not drawn round a part"));
+    assert!(told(&around(&[("s", 2.0)])) && !told(&around(&[])));
     let one = make("edge", "line", vec![near_edge], "convex", false);
     assert!(one.len() == 1 && one[0].exact_bounds().unwrap().max.y < 10.0, "one side alone");
     let bodies = [&lid, &boxed];

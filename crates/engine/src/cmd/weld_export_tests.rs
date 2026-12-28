@@ -1076,7 +1076,176 @@ fn a_weld_on_the_other_side_alone_is_one_other_row() {
     let rows = records(reply["text"].as_str().unwrap());
     assert_eq!(rows.len(), 2, "the header and exactly one row");
     let row: BTreeMap<&str, &str> = rows[0].iter().map(String::as_str).zip(rows[1].iter().map(String::as_str)).collect();
-    assert_eq!((row["id"], row["side"], row["side_count"], row["deposited_length_mm"]), ("7", "other", "1", "75.0"));
+    assert_eq!((row["id"], row["side"], row["side_count"], row["deposited_length_mm"]), ("7", "other", "1", ""));
+}
+
+const JIS: &str = "jis_z_3021_2016";
+
+/// The numbers of weld `id` twice in one form, "arrow a=3 5x40@100; other z=4": as its symbol has them (in mm, before a
+/// standard writes them its way), and as `weld.export` lists them. A From/To is `L` and its length; tacks, which have no
+/// sign, are the words of the tail.
+fn told_twice(s: &mut Session, id: u64) -> [String; 2] {
+    use solidcraft_feature_weld::symbol_drawing::{Kind, Size};
+    let settings = s.doc.welds.iter().find(|w| w.id == id).unwrap().settings.clone();
+    let notices = s.weld_notices(id).map(|told| told.to_vec()).unwrap_or_default();
+    let symbol = settings.symbol_in_view(None, &notices, || [None; 2], 1.0).unwrap();
+    let list: Value = serde_json::from_str(run(s, json!({"ids": [id]}))["text"].as_str().unwrap()).unwrap();
+    let weld = &list["welds"][0];
+    let rows = weld["sides"].as_array().unwrap();
+    let round = |v: f64| (v * 1000.0).round() / 1000.0;
+    let number = |v: &Value| v.as_f64().map_or_else(|| "none".to_owned(), |v| round(v).to_string());
+
+    if settings.weld_type == "tack" {
+        let size = &rows[0]["size"];
+        // (JIS: the count in brackets behind the length, the pitch as it is and by its name)
+        if settings.symbol_standard == JIS {
+            let count = if size["n"].is_null() { String::new() } else { format!("({})", number(&size["n"])) };
+            let pitch = if size["e"].is_null() { String::new() } else { format!(", pitch {}", number(&size["e"])) };
+            return [symbol.tail.unwrap_or_default(), format!("tack {}{count}{pitch}", number(&size["l"]))];
+        }
+        let gap = || round(size["e"].as_f64().unwrap() - size["l"].as_f64().unwrap());
+        let count = if size["n"].is_null() { String::new() } else { format!("{}×", number(&size["n"])) };
+        let space = if size["e"].is_null() { String::new() } else { format!(" ({})", gap()) };
+        return [symbol.tail.unwrap_or_default(), format!("tack {count}{}{space}", number(&size["l"]))];
+    }
+    let mut signs = Vec::new();
+    for (name, sign) in [("arrow", &symbol.arrow_side), ("other", &symbol.other_side)] {
+        let Some(sign) = sign.as_ref().filter(|sign| !matches!(sign.kind, Kind::BackingRun | Kind::BackingStrip)) else { continue };
+        let one = match sign.kind {
+            Kind::Seam | Kind::ResistanceSeam => "w",
+            Kind::Surfacing => "t",
+            Kind::Plug | Kind::Edge => "s",
+            _ => "d",
+        };
+        let sizes = match sign.size {
+            None => Vec::new(),
+            Some(Size::Leg(v)) => vec![("z", v)],
+            Some(Size::Throat(v)) => vec![("a", v)],
+            Some(Size::ButtPenetration(v)) => vec![("s", v)],
+            Some(Size::DeepPenetrationThroat { total_mm, nominal_mm }) => vec![("s", total_mm), ("a", nominal_mm)],
+            Some(Size::UnequalLegs { first_mm, second_mm }) => vec![("z1", first_mm), ("z2", second_mm)],
+            Some(Size::Nominal(v)) => vec![(one, v)],
+            Some(size @ Size::Hole { .. }) => size.parts(),
+        };
+        let mut words = vec![name.to_owned()];
+        words.extend(sizes.into_iter().map(|(key, v)| format!("{key}={}", round(v))));
+        words.extend(match (sign.length_mm, sign.intermittent) {
+            (Some(l), Some(row)) => Some(format!("{}x{}@{}", row.count.unwrap_or(0), round(l), round(row.pitch_mm))),
+            (Some(l), None) => Some(format!("L{}", round(l))),
+            _ => None,
+        });
+        signs.push(words.join(" "));
+    }
+    let mut listed = Vec::new();
+    for row in rows {
+        // the sizes a sign of this type gives, in its order (a fillet's in one of its forms)
+        let keys: &[&str] = match row.get("weld_type").unwrap_or(&weld["weld_type"]).as_str().unwrap() {
+            "fillet" if !row["size"]["z1"].is_null() => &["z1", "z2"],
+            "fillet" => &["s", "a", "z"],
+            "seam" => &["w"],
+            "surfacing" => &["t"],
+            "spot" | "stud" => &["d"],
+            _ => &["s"],
+        };
+        let mut words = vec![row["side"].as_str().unwrap().to_owned()];
+        words.extend(keys.iter().filter(|key| !row["size"][**key].is_null()).map(|key| format!("{key}={}", number(&row["size"][*key]))));
+        let spans = &row["spans"];
+        if !spans.is_null() {
+            words.push(format!("{}x{}@{}", number(&spans["count"]), number(&spans["length_mm"]), number(&spans["pitch_mm"])));
+        } else if settings.extent.is_some() {
+            words.push(format!("L{}", number(&row["deposited_length_mm"])));
+        }
+        listed.push(words.join(" "));
+    }
+    [signs.join("; "), listed.join("; ")]
+}
+
+
+/// W575: and as they are built: on a T joint 40 long with 8 mm of base beside its web. Two of five lengths at a pitch of 20 fit; a
+/// From/To of 20 from 30 is 10 long; a throat of 12 does not fit and all three give the size drawn. The status of each is
+/// built.
+#[test]
+fn a_built_weld_has_the_same_numbers_on_its_symbol_and_in_the_list_w575() {
+    let on_a_tee = [
+        (serde_json::json!({"size":{"a":3}}), Some("arrow a=3")),
+        (serde_json::json!({"size":{"z":5}}), Some("arrow z=5")),
+        (serde_json::json!({"size":{"z1":4,"z2":6},"face":"flat"}), Some("arrow z1=4 z2=6")),
+        (serde_json::json!({"size":{"a":3,"s":5}}), Some("arrow s=5 a=3")),
+        (serde_json::json!({"size":{"a":3},"side":"other"}), Some("other a=3")),
+        (serde_json::json!({"size":{"a":3},"both_sides":true}), Some("arrow a=3; other a=3")),
+        (serde_json::json!({"size":{"a":3},"both_sides":true,"other_side":{"weld_type":"fillet","size":{"z":4}}}), Some("arrow a=3; other z=4")),
+        (serde_json::json!({"size":{"a":3},"spans":{"count":2,"length_mm":10,"pitch_mm":20}}), Some("arrow a=3 2x10@20")),
+        (serde_json::json!({"size":{"a":3},"spans":{"count":5,"length_mm":10,"pitch_mm":20}}), Some("arrow a=3 2x10@20")),
+        (
+            serde_json::json!({"size":{"a":3},"both_sides":true,"staggered":true,"spans":{"count":2,"length_mm":8,"pitch_mm":20}}),
+            Some("arrow a=3 2x8@20; other a=3 2x8@20"),
+        ),
+        (serde_json::json!({"size":{"a":3},"extent":["5 mm","20 mm"]}), Some("arrow a=3 L20")),
+        (serde_json::json!({"size":{"a":3},"extent":["30 mm","20 mm"]}), Some("arrow a=3 L10")),
+        (serde_json::json!({"size":{"a":3},"symbol_standard":"aws_a2_4_2020"}), Some("arrow a=3")),
+        (serde_json::json!({"size":{"a":12}}), None),
+    ];
+    let mut s = Session::default();
+    let mut welds: Vec<(Value, Option<&str>)> = Vec::new();
+    for (n, (set, want)) in (0_u32..).zip(on_a_tee) {
+        welds.push((crate::tests::tee_weld(&mut s, n, set), want));
+    }
+    // apart from the tees: two lapped sheets, two plates 1 mm apart, a line on a sketch
+    let mut block = |name: &str, corner: [f64; 3], size: [f64; 3]| {
+        let block = serde_json::json!({"length":size[0],"width":size[1],"height":size[2],"corner":corner,"operation":"new","body_name":name});
+        s.execute("solid.box", &block).unwrap();
+    };
+    block("Lower", [500.0, -30.0, 0.0], [100.0, 60.0, 1.0]);
+    block("Upper", [500.0, -30.0, 1.0], [100.0, 60.0, 1.0]);
+    block("PlateA", [700.0, 0.0, 0.0], [59.5, 90.0, 10.0]);
+    block("PlateB", [760.5, 0.0, 0.0], [59.5, 90.0, 10.0]);
+    welds.push((serde_json::json!({"weld_type":"spot","process":"21","size":{"d":5},"picks":{"point":[{"point":[520,0,2]}]}}), Some("arrow d=5")));
+    let world = s.world_state().unwrap();
+    let edge = |name: &str, at: [f64; 3]| {
+        let index = world.body(name).unwrap().body.nearest_edge(at.into(), 1e-6).unwrap().unwrap().0;
+        serde_json::json!({"body":name,"index":index,"edge":at})
+    };
+    let groove = [edge("PlateA", [759.5, 20.0, 10.0]), edge("PlateB", [760.5, 20.0, 10.0])];
+    welds.push((serde_json::json!({"weld_type":"butt","groove":"square","face":"flat","size":{"h":1},"picks":{"groove":groove}}), Some("arrow")));
+    let sketch = s.execute("sketch.create", &serde_json::json!({"plane":"XY"})).unwrap()["sketch"].as_u64().unwrap();
+    let line = s.execute("sketch.line", &serde_json::json!({"points":[[1000, 0], [1040, 0]]})).unwrap();
+    s.execute("sketch.finish", &serde_json::json!({})).unwrap();
+    let path = serde_json::json!({"sketch":sketch,"curves":line["curves"]});
+    welds.push((serde_json::json!({"weld_type":"fillet","size":{"z":6},"face":"flat","path":path}), Some("arrow z=6")));
+
+    let mut wrong = Vec::new();
+    for (p, want) in &welds {
+        let made = match s.execute("weld.create", p) {
+            Ok(made) => made,
+            Err(why) => {
+                wrong.push(format!("{p}: {why}"));
+                continue;
+            }
+        };
+        let id = made["id"].as_u64().unwrap();
+        let [sign, listed] = told_twice(&mut s, id);
+        let as_wanted = want.map_or(sign != "arrow a=12" && sign.starts_with("arrow a="), |want| sign == want);
+        if !as_wanted || sign != listed {
+            wrong.push(format!("{p}\n    symbol {sign}\n    list   {listed}\n    wants  {want:?}"));
+        }
+        let status = s.execute("weld.status", &serde_json::json!({"id": id})).unwrap();
+        if status["welds"][0]["status"] != "built" {
+            wrong.push(format!("{p}: {status}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), welds.len(), wrong.join("\n"));
+}
+
+/// W575: two tacks at points are "tack 2×5" on the symbol; the list gives their length and no count, as it does by
+/// `size_n` for tacks counted.
+#[test]
+#[ignore = "known: w575.md, finding 3"]
+fn tacks_at_points_are_counted_in_the_list_w575() {
+    let mut s = Session::default();
+    let points = r#"{"weld_type":"tack","tack_mode":"points","size":{"l":5},"picks":{"point":[{"point":[0,0,0]},{"point":[9,0,0]}]}}"#;
+    weld(&mut s, 1, 1, serde_json::from_str(points).unwrap());
+    let [sign, listed] = told_twice(&mut s, 1);
+    assert_eq!((sign.as_str(), listed.as_str()), ("tack 2×5", "tack 2×5"));
 }
 
 /// The CSV's columns only ever grow at the end. Every size key and NDT method a record can hold

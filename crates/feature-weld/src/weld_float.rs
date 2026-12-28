@@ -256,6 +256,22 @@ pub fn float_weld(path: &[PathSeg], up: [f64; 3], section: &FloatSection, option
     welds.push(united(&bodies)?);
     Ok(FloatWeld { welds, fill, notes })
 }
+/// Where a path going `t`, the section's up at `up`, turns to `next` (unit, neither along `t` nor against
+/// it): the way to the inside of the corner in the section's plane (unit), and the tangent of half the turn.
+pub(crate) fn turned_toward(t: Vec3, up: Vec3, next: Vec3) -> Result<(Vec2, f64)> {
+    let along = |v: Vec3| affine::distance_along([0.0; 3], v.into(), next.into());
+    let inward = Vec2::new(along(left_of(t, up)?), along(up));
+    let sin = inward.x.det_hypot(inward.y);
+    Ok((inward * (1.0 / sin), sin / (1.0 + along(t))))
+}
+/// The ways a fillet's two legs run from its root (unit); `None` for a groove or a cap, which lies on
+/// both sides of its path.
+pub(crate) fn legs_along(section: &FloatSection) -> Option<[Vec2; 2]> {
+    let FloatSection::Fillet { angle, flip_side, flip_up, .. } = *section else { return None };
+    let (side, lift) = (if flip_side { -1.0 } else { 1.0 }, if flip_up { -1.0 } else { 1.0 });
+    let (sin, cos) = angle.det_sin_cos();
+    Some([Vec2::new(side, 0.0), Vec2::new(side * cos, lift * sin)])
+}
 
 /// A groove's preparation (ISO 9692-1:2004 Tables 1 and 2).
 struct Preparation {
@@ -934,6 +950,14 @@ pub fn station(path: &[PathSeg], s: f64) -> Result<(Vec3, Vec3)> {
     Err(FloatRefusal::Invalid("a floating weld needs a path"))
 }
 
+/// Whether `path` (lines and arcs, [`exact_path`]) ends where it starts.
+///
+/// # Errors
+/// As [`station`]'s.
+pub(crate) fn closes(path: &[PathSeg]) -> Result<bool> {
+    Ok(len(station(path, path_length(path)?)?.0 - station(path, 0.0)?.0) <= profiles::zone_tolerance()?)
+}
+
 /// The section's up `s` mm along `path` (lines and arcs, [`exact_path`]), `up` at its start: turned
 /// with each arc and at each corner as [`float_weld`] turns it, so what is built from there on stands
 /// as the whole weld does. A path in the sketch's plane keeps the sketch's normal all along. At a
@@ -1200,7 +1224,15 @@ fn corner(region: &Region2, at: Vec3, t: Vec3, up: Vec3, next: Vec3, zone: f64) 
         return Ok(Corner::Straight);
     }
     let far = 10.0 * most + 10.0;
-    let half = Region2 { outer: Loop2::polygon(&[a * -far, a * far, (a + forward) * far, (forward - a) * far]), holes: Vec::new() };
+    let half = Region2 {
+        outer: Loop2::polygon(&[
+            Vec2::new(-far * a.x, -far * a.y),
+            Vec2::new(far * a.x, far * a.y),
+            Vec2::new(far * (a.x + forward.x), far * (a.y + forward.y)),
+            Vec2::new(far * (forward.x - a.x), far * (forward.y - a.y)),
+        ]),
+        holes: Vec::new(),
+    };
     let ahead = planar_regions_boolean(std::slice::from_ref(region), &[half], BoolOp::Intersect, zone.clamp(1e-9, 1.0))?;
     let mut fill = Vec::new();
     for part in &ahead {

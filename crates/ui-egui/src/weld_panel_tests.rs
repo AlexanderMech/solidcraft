@@ -843,6 +843,8 @@ fn weld_intermittent_count_fits_the_path_and_a_gap_gives_the_pitch() {
     assert!(four.spans_short().is_some_and(|why| why.contains("do not fit")));
     state.both_sides = true;
     assert!(state.staggered_shown());
+    state.weld_type = WeldType::Edge;
+    assert!(state.staggered_shown(), "an edge weld's too (W402)");
 }
 
 /// B11-U7: a count typed before the first preview has told the path's length is fitted when it does:
@@ -1429,10 +1431,28 @@ fn weld_side_and_corners_are_shown_only_where_the_parts_have_them() {
     assert_eq!(shown(&mut state), (None, None, false));
     state.no_corners = false;
     assert!(shown(&mut state).2, "an edge weld that turns a corner");
-    // a single-bevel T: no side offered until read as one; then Both greyed, set off if it was on
+    // a single-bevel T: Both greyed once read as one, set off if it was on
     state.no_other_side = None;
+    // an edge weld on a mitre: its other side is the opposite seam, not the plates' far ends (B23-U7)
+    let hint = |state: &mut WeldPanelState| shown(state).1.unwrap_or_default();
+    assert!(hint(&mut state).contains("far ends"));
+    state.mitre_joint = true;
+    assert!(hint(&mut state).contains("opposite seam"));
+    state.mitre_joint = false;
     state.pick_type(WeldType::Butt);
-    assert_eq!(shown(&mut state).0, None, "a single groove: no side");
+    // a single groove: Both, a backing run on its back; the other side alone greyed with why (W97)
+    // (Test change: no side was shown there, nor on a square gap: B20-U3)
+    let (side, ..) = shown(&mut state);
+    assert!(matches!(&side, Some((true, None, Some((1, why)))) if why.contains("Both gives it a backing run")), "{side:?}");
+    // a mitre has two seams, whatever groove its cut faces were taken for
+    state.mitre_joint = true;
+    assert_eq!(shown(&mut state).0, Some((true, None, None)));
+    assert!(hint(&mut state).contains("opposite seam"));
+    state.mitre_joint = false;
+    let single = std::mem::take(&mut state.groove);
+    assert_eq!(state.groove_name(), "square");
+    assert_eq!(shown(&mut state).0, Some((true, None, None)), "a square gap is open both ways");
+    state.groove = single;
     state.t_one_face = true;
     state.both_sides = true;
     let (side, ..) = shown(&mut state);

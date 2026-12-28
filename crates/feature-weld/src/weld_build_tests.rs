@@ -1087,6 +1087,31 @@ fn a_seam_weld_on_a_folded_box_takes_one_click_a_corner_w373() {
     }
 }
 
+/// W484: one click at each end of one wall of the folded box, or two clicks at one corner and one at the next,
+/// fill both corners, 2 x 2.14 x 2.14 x 38 = 348.05 mm3, as by all four ends. The box was cut midway between
+/// the clicks and the bead laid up the middle of that wall.
+#[test]
+fn a_click_at_each_end_of_a_folded_box_s_wall_fills_both_corners_w484() {
+    let tray = folded_box();
+    let on_face = |p: [f64; 3]| face("box", tray.nearest_face(p.into()).unwrap().1, p);
+    let on_edge = |p: [f64; 3]| edge_pick("box", tray.nearest_edge(p.into(), 1e-3).unwrap().unwrap().0, p);
+    let cases = [
+        ("a wall's ends", vec![on_face([2.14, 1.0, 20.0]), on_face([57.86, 1.0, 20.0])]),
+        ("a wall's outer edges", vec![on_edge([2.14, 0.0, 20.0]), on_edge([57.86, 0.0, 20.0])]),
+        ("three ends", vec![on_face([2.14, 1.0, 20.0]), on_face([1.0, 2.14, 20.0]), on_face([57.86, 1.0, 20.0])]),
+    ];
+    for (what, picks) in cases {
+        for (kind, group) in [("edge", "line"), ("butt", "groove")] {
+            let s = saved(kind, &[], vec![(group, picks.clone())], |w| w.face = "flat".into());
+            let got = build_weld(&s, &[("box", &tray)]).unwrap_or_else(|e| panic!("{kind}, {what}: {e}"));
+            assert_eq!(got.bodies.len(), 2, "{kind}, {what}");
+            about(&format!("{kind}, {what}"), &got, 2.0 * 2.14 * 2.14 * 38.0, 1e-4);
+        }
+    }
+}
+
+
+
 
 /// Two walls of a hopper, 2 thick, that touch along the edge they share, and that edge's middle: from
 /// (50, 40, 0) to (150, 100, 150), 190 long, `y` along y. Their directions have seven digits, as in a sketch.
@@ -3752,6 +3777,27 @@ fn a_fillet_at_a_hem_s_leg_builds_by_any_click_there_w405() {
     }
 }
 
+/// B5-10: a hem open 0.5, its leg's end face alone clicked: the fillet its inner edge gives. The gap is past the 0.3 +
+/// 0.1 x 1.414 = 0.441 of ISO 5817 row 3.2 (level C, to 3 thick), so both legs of 2 grow by it to 2.5, from the sheet's
+/// underside: from the leg's end at y 10 out to 12.5, and down to z -2.5, the leg's outer edge. It was refused as naming
+/// no corner (cured by w405).
+#[test]
+fn a_fillet_at_an_open_hem_s_leg_builds_by_its_end_face_w596() {
+    let hem = hemmed(0.5);
+    let clicks = hem_clicks(&hem, 0.5);
+    let by = |what: &str| {
+        let picks = clicks.iter().find(|(name, _)| *name == what).unwrap().1.clone();
+        let s = saved("fillet", &[("z", 2.0)], vec![("line", picks)], |s| (s.face, s.size_by_leg) = ("flat".into(), true));
+        build_weld(&s, &[("hem", &hem)]).unwrap_or_else(|e| panic!("{what}: {e}"))
+    };
+    let (end, edge) = (by("end"), by("inner edge"));
+    assert_eq!(end.bodies.len(), 1);
+    about("by the end face", &end, volume_of(&edge.bodies), 1e-6);
+    let r = end.bodies[0].exact_bounds().unwrap();
+    assert!(r.min.y > 10.0 - 1e-3 && (r.max.y - 12.5).abs() < 1e-3, "{r:?}");
+    assert!((r.min.z + 2.5).abs() < 1e-3 && r.max.z < 1e-3, "{r:?}");
+}
+
 /// B39-10: two tacks 5 long there by the same clicks: each a quarter of the ellipsoid of half length
 /// 2.5 and radius r = 3 √2 (47.124), and its slab over half the gap g, π/2 2.5 r (g/2 - g³/(24 r²)):
 /// 47.207 at 0.01, 48.790 at 0.2, 51.284 at 0.5. They lie at the leg's end, not in the air behind it.
@@ -5240,9 +5286,9 @@ fn a_convex_butt_weld_on_a_touching_mitre_a_gap_apart_fills_the_gap() {
     let (closed, _) = volume_and_x(&mitre_butt("convex", false).unwrap());
     let r = bodies[0].exact_bounds().unwrap();
     assert!((r.min.z + 1.0).abs() < 0.02, "crest 1 under the bottoms: {r:?}");
-    // the gap's middle, half way through the bottoms and the uprights
+    // the gap's middle, half way through the bottoms and the uprights, and where the bend runs on into each (W786)
     let d = gap / (2.0 * std::f64::consts::SQRT_2);
-    for at in [[20.0 - d, -20.0 - d, 1.0], [1.0 - d, -1.0 - d, 20.0]] {
+    for at in [[20.0 - d, -20.0 - d, 1.0], [1.0 - d, -1.0 - d, 20.0], [4.0 - d, -4.0 - d, 1.0], [1.0 - d, -1.0 - d, 4.0]] {
         assert!(bodies[0].contains(at.into()), "the gap filled at {at:?}");
     }
     // the inner side flush: nothing past the inner skins (bottoms' top z = 2)
@@ -14031,6 +14077,11 @@ fn other_side_and_both_are_offered_only_where_the_parts_have_one() {
     let (p, q) = ([1.5, 15.0, 0.0], [4.5, 15.0, 0.0]);
     let area = vec![face("a", face_at(&a, UP, p), p), face("b", face_at(&b, UP, q), q)];
     assert_eq!(no_other_side(&saved("edge", &[("w", 6.0)], vec![("area", area)], |_| ()), &[("a", &a), ("b", &b)]), None, "flush plates");
+    // a sheet's end on an upright's face, tops level: far ends 38 apart, no edge weld there (B40-U6)
+    let (upright, sheet) = (block([0.0, 0.0, 0.0], [2.0, 100.0, 40.0]), block([2.0, 0.0, 38.0], [62.0, 100.0, 40.0]));
+    let q = [2.0, 50.0, 40.0];
+    let s = saved("edge", &[], vec![("line", vec![edge_pick("U", upright.nearest_edge(q.into(), 1e-3).unwrap().unwrap().0, q)])], |_| ());
+    assert_eq!(no_other_side(&s, &[("U", &upright), ("H", &sheet)]), Some(super::NO_LEVEL_FAR_ENDS), "a standing corner");
     let slotted =
         solidcraft_kernel::boolean(&block([-30.0, -30.0, -6.0], [30.0, 30.0, 0.0]), &block([-10.3, -3.3, -7.0], [10.3, 3.3, 1.0]), BoolOp::Cut)
             .unwrap()
@@ -18065,8 +18116,9 @@ fn an_edge_weld_bridges_less_than_8_mm() {
     }
 }
 
-/// Item 12 (ISO 2553:2019 5.10, Table 6 No. 7): an edge weld's depth s builds as a slab s deep in
-/// the plates under its cap, one body with it: two 3 mm plates side by side, a cap 1 high, s 2.
+/// Item 12 (ISO 2553:2019 5.10, Table 6 No. 7): an edge weld's s is its weld metal thickness, from the face down to the
+/// bottom of the penetration (W639): two 3 mm plates side by side, a cap 1 high, s 2, so a slab 2 - 1 = 1 deep in the
+/// plates, one body with the cap.
 #[test]
 fn an_edge_weld_s_depth_lies_s_deep_in_the_plates() {
     let (a, b) = (block([0.0, 0.0, -15.0], [3.0, 30.0, 0.0]), block([3.0, 0.0, -15.0], [6.0, 30.0, 0.0]));
@@ -20401,6 +20453,65 @@ fn a_fillet_round_crossing_bars_stops_at_a_bar_s_end() {
         assert!(told.iter().any(|t| t.contains("low ends beside the crossing")), "{told:?}");
         assert_eq!(told.iter().any(|t| t.contains("high ends beside the crossing")), y < 20.0, "{told:?}");
     }
+}
+
+/// W484: a round rail from a 20 mm post to an end plate, its side picked near the plate with the plate's face:
+/// the ring at the plate alone, legs 2 root 2, by hand 2 pi (r + leg / 3) x 4 mm2: 174.49 mm3 for a 12 mm rail,
+/// 275.02 for one as thick as its post. The bead went round the post nobody picked, or was refused there for
+/// a gap of 10.
+#[test]
+fn a_rail_s_side_picked_with_its_end_plate_is_not_welded_at_the_post_w484() {
+    let post = solidcraft_kernel::cylinder([0.0; 3].into(), UP.into(), 10.0, 100.0).unwrap();
+    let plate = block([70.0, -40.0, 10.0], [78.0, 40.0, 90.0]);
+    let on_plate = [70.0, 25.0, 50.0];
+    for (r, want) in [(6.0, 174.49), (10.0, 275.02)] {
+        let rail = solidcraft_kernel::cylinder([10.0, 0.0, 50.0].into(), [1.0, 0.0, 0.0].into(), r, 60.0).unwrap();
+        let line = vec![face_pick_at(&rail, "rail", [65.0, 0.0, 50.0 + r]), face_pick_at(&plate, "plate", on_plate)];
+        let s = saved("fillet", &[("a", 2.0)], vec![("line", line)], |s| s.face = "flat".into());
+        let got = build_weld(&s, &[("post", &post), ("rail", &rail), ("plate", &plate)]).unwrap_or_else(|e| panic!("{r}: {e}"));
+        about(&format!("rail {r}"), &got, want, 0.005);
+        let (lo, _) = span_of(&got.bodies);
+        assert!(lo[0] > 67.0, "rail {r}: a bead at the post, from x {}", lo[0]);
+        assert!(!got.notices.iter().any(|n| matches!(n, WeldNotice::FilletApart(_))), "rail {r}: {:?}", got.notices);
+    }
+}
+
+/// W506: two rails picked by their sides find the post between them that nobody picked, though they lie within 5 mm
+/// of each other: 12 mm rails square to each other (4 apart in x and in y), and 6 mm rails one 4 above the other,
+/// where the weld is the two rings the rails get one by one (legs 1.41, at most the gap 10 - sqrt(100 - 9) = 0.46
+/// more, so 2 x 1.87 < 4 leaves them apart). A bracket on the rail picked with its side is no reason to weld the post.
+#[test]
+fn two_rails_picked_by_their_sides_find_the_post_between_them_w506() {
+    let round = |from: [f64; 3], way: [f64; 3], r: f64, long: f64| solidcraft_kernel::cylinder(from.into(), way.into(), r, long).unwrap();
+    let post = round([0.0; 3], UP, 10.0, 100.0);
+    let found = |parts: &[(&str, &Body)], clicks: &[(usize, [f64; 3])]| {
+        let read = |&(part, p): &(usize, [f64; 3])| super::Picked {
+            part,
+            index: parts[part].1.nearest_face(p.into()).unwrap().1,
+            at: Some(p),
+            edge: false,
+        };
+        let (all, used) = super::sawn::found(&clicks.iter().map(read).collect::<Vec<_>>(), parts);
+        (all.len(), used)
+    };
+    let (a, b) = (round([10.0, 0.0, 50.0], [1.0, 0.0, 0.0], 6.0, 60.0), round([0.0, 10.0, 50.0], [0.0, 1.0, 0.0], 6.0, 60.0));
+    let sides = [(1, [40.0, 0.0, 56.0]), (2, [0.0, 40.0, 56.0])];
+    assert_eq!(found(&[("post", &post), ("a", &a), ("b", &b)], &sides), (2, vec![true; 2]));
+    let bracket = block([30.0, -2.0, 56.0], [50.0, 2.0, 80.0]);
+    let clicks = [(1, [25.0, 0.0, 56.0]), (2, [40.0, 2.0, 70.0])];
+    assert_eq!(found(&[("post", &post), ("a", &a), ("bracket", &bracket)], &clicks).0, 0, "a bracket on the rail");
+
+    let (low, high) = (round([10.0, 0.0, 45.0], [1.0, 0.0, 0.0], 3.0, 60.0), round([10.0, 0.0, 55.0], [1.0, 0.0, 0.0], 3.0, 60.0));
+    let weld = |parts: &[(&str, &Body)], line: Vec<WeldPick>| {
+        let s = saved("fillet", &[("a", 1.0)], vec![("line", line)], |s| s.face = "flat".into());
+        build_weld(&s, parts).unwrap_or_else(|e| panic!("{} rails: {e}", parts.len() - 1))
+    };
+    let (on_low, on_high) = (face_pick_at(&low, "low", [40.0, 0.0, 42.0]), face_pick_at(&high, "high", [40.0, 0.0, 58.0]));
+    let one = weld(&[("post", &post), ("low", &low)], vec![on_low.clone()]);
+    let two = weld(&[("post", &post), ("low", &low), ("high", &high)], vec![on_low, on_high]);
+    about("two rings", &two, 2.0 * volume_of(&one.bodies), 0.01);
+    let (lo, hi) = span_of(&two.bodies);
+    assert!(lo[2] < 41.0 && hi[2] > 59.0 && hi[0] < 13.0, "round both rails at the post: {lo:?} {hi:?}");
 }
 
 /// B30-3: a 12 mm bar sawn off square against a 20 mm post, touching it along one line, by its end's edge,

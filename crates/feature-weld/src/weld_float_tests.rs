@@ -354,6 +354,27 @@ fn an_edge_cap_tacks_and_a_layer_float_on_a_sketch() {
     assert!(float_layer(&lines(&square[..4]), UP, 2.0).is_err(), "an open profile");
 }
 
+/// A fillet in a corner sharper than 90 degrees between a line and an arc ends at the other's wall: inside the
+/// segment a chord 40 long cuts off a circle of radius 25 (corners of 53 degrees), legs 6, nothing lies past the
+/// chord or outside the circle. Each bead is a ring's or a prism's part, so together they are less than
+/// the two swept alone: 18 x 40 and 18 x (25 - 2) x 2 asin 0.8.
+#[test]
+fn a_fillet_in_a_sharp_corner_with_an_arc_stops_at_its_wall_arccorner() {
+    // the circle's centre 15 above the chord, the arc over the top is the short one below: taken round the bottom
+    let half = 0.8_f64.det_asin();
+    let path = [
+        line(v(20.0, 0.0, 0.0), v(-20.0, 0.0, 0.0)),
+        PathSeg::Arc { a: v(-20.0, 0.0, 0.0), center: v(0.0, 15.0, 0.0), axis: v(0.0, 0.0, 1.0), angle: 2.0 * half },
+    ];
+    let got = float_weld(&path, UP, &fillet(), &flat()).unwrap();
+    assert_eq!(got.welds.len(), 1);
+    check(&got.welds[0], "a fillet in a segment");
+    let b = got.welds[0].exact_bounds().unwrap();
+    assert!(b.max.y < 1e-6 && b.min.y > -10.0 - 1e-6 && b.min.x > -20.0 - 1e-6 && b.max.x < 20.0 + 1e-6, "{b:?}");
+    let swept = AREA * 40.0 + AREA * 23.0 * 2.0 * half;
+    assert!(volume(&got.welds[0]) < swept - 50.0, "{} of {swept}", volume(&got.welds[0]));
+}
+
 #[test]
 fn along_an_arc_the_weld_is_its_section_turned_either_way() {
     // a quarter circle of radius 50 about the origin from (50, 0, 0): turning left about +Z the

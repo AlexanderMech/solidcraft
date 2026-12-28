@@ -2,9 +2,45 @@
 //! in two halves (B27-U7), as the same welds have them on parts. What does not fit is as high as fits,
 //! and the user told.
 use cad_values::{Region2, Vec2};
+use solidcraft_kernel::{Contour, FillFailure, FillOptions, FillSide};
 
-use super::{WeldNotice, lying};
+use super::{MOST_HALVES_LOWERED, Result, WeldBuildRefusal, WeldNotice, lowered_face, lying};
 use crate::weld_fillet::{FilletFace, FilletSize};
+use crate::weld_float::{FloatRefusal, FloatSection, fill_section, legs_along};
+
+/// `section` filled as `options` asks, its face in two `halves` where given.
+pub(super) fn filled(
+    section: &FloatSection,
+    options: &mut FillOptions,
+    halves: Option<[FilletFace; 2]>,
+    notices: &mut Vec<WeldNotice>,
+) -> Result<Region2> {
+    let mut fill = fill_section(section, options);
+    for _ in 0..MOST_HALVES_LOWERED {
+        let Err(FloatRefusal::Fill { why, fit }) = &fill else { break };
+        if matches!(why, FillFailure::ConvexFaceTooHigh { side: FillSide::Second, .. }) {
+            let height = fit.filter(|f| *f > 0.0);
+            options.second_face = height.map(|height| Contour::Convex { height });
+            notices.push(WeldNotice::RootBead { height });
+        } else if let Some((low, told)) = lowered_face(options.face, why, *fit) {
+            options.face = low;
+            notices.extend(told);
+        } else {
+            break;
+        }
+        fill = fill_section(section, options);
+    }
+    let fill = fill?;
+    if options.second_face.is_some() && !fill.through {
+        notices.push(WeldNotice::RootBead { height: None });
+    }
+    let (Some(faces), &FloatSection::Fillet { legs, .. }, Some([foot, wall])) = (halves, section, legs_along(section)) else {
+        return Ok(fill.region);
+    };
+    let toes = [foot * legs[0], wall * legs[1]];
+    lying::halved(&fill.region, toes, faces, Vec2::ZERO, 0.0)
+        .ok_or(WeldBuildRefusal::NotBuiltYet("a face on each half that runs past the bead's toes: make them lower"))
+}
 
 /// `region`, a fillet's section with a flat face from toe to toe (`toes`) between `legs` at `angle`, its root at
 /// the origin and one leg along y = 0, with each half's own of `faces`: toes, legs and faces with the user's

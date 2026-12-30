@@ -458,7 +458,9 @@ impl Seam<'_> {
         let open = if p.arm.radii[0] < SAME {
             None
         } else {
-            let open = op(&within(p, p.arm.radii[0], far, false)?, &within(q, q.arm.radii[0], far, false)?, BoolOp::Intersect)?;
+            // (asked twice: the two are level with each other but for a rounding, and the kernel can refuse one order and build the other)
+            let (one, other) = (within(p, p.arm.radii[0], far, false)?, within(q, q.arm.radii[0], far, false)?);
+            let open = op(&one, &other, BoolOp::Intersect).or_else(|| op(&other, &one, BoolOp::Intersect))?;
             Some(match flat {
                 Some(flat) => op(&open, &self.inside_of(flat, far)?, BoolOp::Intersect)?,
                 None => open,
